@@ -6,11 +6,13 @@ import torch.nn as nn
 from models.blocks import (
     BasisResidualWeightHead,
     ComplexityRouter,
+    DirectionAwareSeparableWeightHead,
     FeatureDistillationBlock,
     ResidualFeatureBlock,
     StatisticalEnvironmentEncoder,
     TaskResidualWeightHead,
     build_task_priors,
+    estimate_directional_priors,
     estimate_environment_stats,
     estimate_scene_scores,
 )
@@ -60,6 +62,7 @@ class TunnelAdaptiveSRNet(nn.Module):
         weight_head_type: str = "basis",
         num_kernel_bases: int = 10,
         detail_modulation_strength: float = 0.0,
+        directional_prior_strength: float = 0.55,
     ) -> None:
         super().__init__()
         if in_channels != out_channels:
@@ -88,6 +91,7 @@ class TunnelAdaptiveSRNet(nn.Module):
         self.weight_head_type = weight_head_type
         self.num_kernel_bases = num_kernel_bases
         self.detail_modulation_strength = detail_modulation_strength
+        self.directional_prior_strength = directional_prior_strength
 
         self.use_weight_predictor = ablation_mode != "bicubic_only"
         self.use_env_adapter = ablation_mode in {"env_adapter", "hybrid_router"}
@@ -123,7 +127,12 @@ class TunnelAdaptiveSRNet(nn.Module):
             self.body_tail = nn.Conv2d(feat_channels, feat_channels, kernel_size=3, stride=1, padding=1)
 
             cond_for_heads = cond_dim if self.use_env_adapter else None
-            head_cls = BasisResidualWeightHead if weight_head_type == "basis" else TaskResidualWeightHead
+            if weight_head_type == "basis":
+                head_cls = BasisResidualWeightHead
+            elif weight_head_type == "directional_separable":
+                head_cls = DirectionAwareSeparableWeightHead
+            else:
+                head_cls = TaskResidualWeightHead
             head_kwargs = {
                 "feat_channels": feat_channels,
                 "weight_channels": self.weight_channels,
@@ -132,6 +141,9 @@ class TunnelAdaptiveSRNet(nn.Module):
             }
             if head_cls is BasisResidualWeightHead:
                 head_kwargs["num_bases"] = num_kernel_bases
+            if head_cls is DirectionAwareSeparableWeightHead:
+                head_kwargs["num_bases"] = num_kernel_bases
+                head_kwargs["directional_prior_strength"] = directional_prior_strength
             self.sr_head = head_cls(**head_kwargs)
 
             if self.enable_sharpen_head:
@@ -286,6 +298,7 @@ class TunnelAdaptiveSRNet(nn.Module):
         denoise_residual: torch.Tensor | None = None
         detail_prior: torch.Tensor | None = None
         denoise_prior: torch.Tensor | None = None
+        directional_priors: torch.Tensor | None = None
 
         if active_mode == "fixed_bicubic" or not self.use_weight_predictor:
             output, reconstruction_details = self.reconstruction(x, mode="fixed_bicubic", return_details=True)
@@ -307,6 +320,7 @@ class TunnelAdaptiveSRNet(nn.Module):
 
             detail_prior, flat_prior, noise_prior = build_task_priors(x)
             denoise_prior = (flat_prior * noise_prior).clamp(0.0, 1.0)
+            directional_priors = estimate_directional_priors(x)
 
             task_coefficients, env_gain = self._resolve_task_coefficients(active_task_mode, scene_scores, strengths)
             task_coefficients = task_coefficients.to(device=x.device, dtype=x.dtype)
@@ -317,12 +331,24 @@ class TunnelAdaptiveSRNet(nn.Module):
                 task_coefficients[:, 2] = 0.0
 
             assert self.sr_head is not None
-            raw_weight_logits, sr_residual = self.sr_head(features, env_embedding, scale=self.upscale)
+            raw_weight_logits, sr_residual = self.sr_head(
+                features,
+                env_embedding,
+                scale=self.upscale,
+                guidance=x,
+                directional_priors=directional_priors,
+            )
             sr_gain = 1.0 + self.detail_modulation_strength * detail_prior.unsqueeze(2)
             combined_residual = task_coefficients[:, 0:1].view(batch_size, 1, 1, 1, 1) * sr_residual * sr_gain
 
             if self.sharpen_head is not None:
-                _, sharpen_residual = self.sharpen_head(features, env_embedding, scale=self.upscale)
+                _, sharpen_residual = self.sharpen_head(
+                    features,
+                    env_embedding,
+                    scale=self.upscale,
+                    guidance=x,
+                    directional_priors=directional_priors,
+                )
                 combined_residual = combined_residual + (
                     task_coefficients[:, 1:2].view(batch_size, 1, 1, 1, 1)
                     * detail_prior.unsqueeze(2)
@@ -330,7 +356,13 @@ class TunnelAdaptiveSRNet(nn.Module):
                 )
 
             if self.denoise_head is not None:
-                _, denoise_residual = self.denoise_head(features, env_embedding, scale=self.upscale)
+                _, denoise_residual = self.denoise_head(
+                    features,
+                    env_embedding,
+                    scale=self.upscale,
+                    guidance=x,
+                    directional_priors=directional_priors,
+                )
                 combined_residual = combined_residual + (
                     task_coefficients[:, 2:3].view(batch_size, 1, 1, 1, 1)
                     * denoise_prior.unsqueeze(2)
@@ -386,6 +418,7 @@ class TunnelAdaptiveSRNet(nn.Module):
             "backbone_type": self.backbone_type,
             "weight_head_type": self.weight_head_type,
             "detail_modulation_strength": self.detail_modulation_strength,
+            "directional_prior_strength": self.directional_prior_strength,
             "environment_stats": env_stats,
             "scene_scores": scene_scores,
             "environment_embedding": env_embedding,
@@ -398,6 +431,7 @@ class TunnelAdaptiveSRNet(nn.Module):
             "denoise_residual_weights": denoise_residual,
             "detail_prior": detail_prior,
             "denoise_prior": denoise_prior,
+            "directional_priors": directional_priors,
             "fixed_weights": reconstruction_details["fixed_weights"],
             "adaptive_weights": reconstruction_details["adaptive_weights"],
             "weights": reconstruction_details["weights"],

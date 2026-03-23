@@ -55,6 +55,26 @@ def build_task_priors(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torc
     return detail_prior, flat_prior, noise_prior
 
 
+def estimate_directional_priors(x: torch.Tensor) -> torch.Tensor:
+    luma = rgb_to_luma(x)
+    sobel_x = x.new_tensor([[1.0, 0.0, -1.0], [2.0, 0.0, -2.0], [1.0, 0.0, -1.0]]).view(1, 1, 3, 3) / 8.0
+    sobel_y = x.new_tensor([[1.0, 2.0, 1.0], [0.0, 0.0, 0.0], [-1.0, -2.0, -1.0]]).view(1, 1, 3, 3) / 8.0
+    grad_x = F.conv2d(luma, sobel_x, padding=1)
+    grad_y = F.conv2d(luma, sobel_y, padding=1)
+
+    horizontal = grad_y.abs()
+    vertical = grad_x.abs()
+    diagonal_main = ((grad_x + grad_y) * 0.70710678).abs()
+    diagonal_anti = ((grad_x - grad_y) * 0.70710678).abs()
+
+    directional = torch.cat([horizontal, vertical, diagonal_main, diagonal_anti], dim=1)
+    magnitude = directional.sum(dim=1, keepdim=True)
+    normalized = directional / magnitude.clamp_min(1e-6)
+    detail_strength = _normalize_map(magnitude)
+    uniform = torch.full_like(normalized, 0.25)
+    return detail_strength * normalized + (1.0 - detail_strength) * uniform
+
+
 class DepthwiseSeparableConv(nn.Module):
     def __init__(self, in_channels: int, out_channels: int, stride: int = 1) -> None:
         super().__init__()
@@ -194,6 +214,8 @@ class TaskResidualWeightHead(nn.Module):
         features: torch.Tensor,
         env_embedding: torch.Tensor | None = None,
         scale: int = 4,
+        guidance: torch.Tensor | None = None,
+        directional_priors: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         raw_logits = self.body(features)
         modulated_logits = raw_logits
@@ -253,6 +275,8 @@ class BasisResidualWeightHead(nn.Module):
         features: torch.Tensor,
         env_embedding: torch.Tensor | None = None,
         scale: int = 4,
+        guidance: torch.Tensor | None = None,
+        directional_priors: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         hidden = self.body(features)
         coeff_logits = self.coeff_head(hidden)
@@ -275,6 +299,239 @@ class BasisResidualWeightHead(nn.Module):
         residual = residual * self.residual_scale
         residual = residual - residual.mean(dim=1, keepdim=True)
         return coeff_logits.view(batch_size, self.num_bases * scale * scale, height, width), residual
+
+
+class DirectionAwareSeparableWeightHead(nn.Module):
+    def __init__(
+        self,
+        feat_channels: int,
+        weight_channels: int,
+        num_bases: int = 10,
+        residual_scale: float = 0.1,
+        cond_dim: int | None = None,
+        directional_prior_strength: float = 0.55,
+    ) -> None:
+        super().__init__()
+        self.weight_channels = weight_channels
+        self.num_bases = num_bases
+        self.residual_scale = residual_scale
+        self.directional_prior_strength = directional_prior_strength
+        self.subpixel_channels = weight_channels // 16
+        self.num_directional_bases = 4
+
+        hidden_channels = max(feat_channels // 2, 24)
+        self.body = nn.Sequential(
+            nn.Conv2d(feat_channels, feat_channels, kernel_size=3, stride=1, padding=1),
+            nn.GELU(),
+            nn.Conv2d(feat_channels, hidden_channels, kernel_size=3, stride=1, padding=1),
+            nn.GELU(),
+        )
+        self.sep_coeff_head = nn.Conv2d(
+            hidden_channels,
+            self.subpixel_channels * num_bases,
+            kernel_size=1,
+            stride=1,
+            padding=0,
+        )
+        self.dir_coeff_head = nn.Conv2d(
+            hidden_channels,
+            self.subpixel_channels * self.num_directional_bases,
+            kernel_size=1,
+            stride=1,
+            padding=0,
+        )
+        self.amplitude_head = nn.Sequential(
+            nn.Conv2d(hidden_channels, self.subpixel_channels, kernel_size=1, stride=1, padding=0),
+            nn.Sigmoid(),
+        )
+        self.direction_mix_head = nn.Sequential(
+            nn.Conv2d(hidden_channels, self.subpixel_channels, kernel_size=1, stride=1, padding=0),
+            nn.Sigmoid(),
+        )
+        self.env_proj = (
+            nn.Linear(cond_dim, self.subpixel_channels * (num_bases + self.num_directional_bases) * 2)
+            if cond_dim is not None
+            else None
+        )
+
+        self.horizontal_bank = nn.Parameter(torch.empty(num_bases, 4))
+        self.vertical_bank = nn.Parameter(torch.empty(num_bases, 4))
+        self.directional_bank = nn.Parameter(self._build_directional_bank())
+        nn.init.normal_(self.horizontal_bank, mean=0.0, std=0.18)
+        nn.init.normal_(self.vertical_bank, mean=0.0, std=0.18)
+
+    def _normalize_1d_bank(self, bank: torch.Tensor) -> torch.Tensor:
+        bank = bank - bank.mean(dim=1, keepdim=True)
+        return bank / bank.abs().sum(dim=1, keepdim=True).clamp_min(1.0)
+
+    def _normalize_2d_bank(self, bank: torch.Tensor) -> torch.Tensor:
+        bank = bank - bank.mean(dim=1, keepdim=True)
+        return bank / bank.abs().sum(dim=1, keepdim=True).clamp_min(1.0)
+
+    def _build_separable_basis(self, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+        horizontal = self._normalize_1d_bank(self.horizontal_bank.to(device=device, dtype=dtype))
+        vertical = self._normalize_1d_bank(self.vertical_bank.to(device=device, dtype=dtype))
+        basis = torch.einsum("qi,qj->qij", vertical, horizontal).reshape(self.num_bases, 16)
+        return self._normalize_2d_bank(basis)
+
+    @staticmethod
+    def _build_directional_bank() -> torch.Tensor:
+        horizontal = torch.tensor(
+            [
+                -1.0,
+                -1.0,
+                -1.0,
+                -1.0,
+                -0.5,
+                -0.5,
+                -0.5,
+                -0.5,
+                0.5,
+                0.5,
+                0.5,
+                0.5,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+            ],
+            dtype=torch.float32,
+        )
+        vertical = torch.tensor(
+            [
+                -1.0,
+                -0.5,
+                0.5,
+                1.0,
+                -1.0,
+                -0.5,
+                0.5,
+                1.0,
+                -1.0,
+                -0.5,
+                0.5,
+                1.0,
+                -1.0,
+                -0.5,
+                0.5,
+                1.0,
+            ],
+            dtype=torch.float32,
+        )
+        diagonal_main = torch.tensor(
+            [
+                -1.0,
+                -0.5,
+                0.0,
+                0.5,
+                -0.5,
+                0.0,
+                0.5,
+                1.0,
+                0.0,
+                0.5,
+                1.0,
+                0.5,
+                0.5,
+                1.0,
+                0.5,
+                0.0,
+            ],
+            dtype=torch.float32,
+        )
+        diagonal_anti = torch.tensor(
+            [
+                0.5,
+                0.0,
+                -0.5,
+                -1.0,
+                1.0,
+                0.5,
+                0.0,
+                -0.5,
+                0.5,
+                1.0,
+                0.5,
+                0.0,
+                0.0,
+                0.5,
+                1.0,
+                0.5,
+            ],
+            dtype=torch.float32,
+        )
+        return torch.stack([horizontal, vertical, diagonal_main, diagonal_anti], dim=0)
+
+    def forward(
+        self,
+        features: torch.Tensor,
+        env_embedding: torch.Tensor | None = None,
+        scale: int = 4,
+        guidance: torch.Tensor | None = None,
+        directional_priors: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        hidden = self.body(features)
+        sep_logits = self.sep_coeff_head(hidden)
+        dir_logits = self.dir_coeff_head(hidden)
+        amplitude = self.amplitude_head(hidden)
+        direction_mix = self.direction_mix_head(hidden)
+
+        batch_size, _, height, width = sep_logits.shape
+        sep_logits = sep_logits.view(batch_size, self.num_bases, scale * scale, height, width)
+        dir_logits = dir_logits.view(batch_size, self.num_directional_bases, scale * scale, height, width)
+
+        if self.env_proj is not None and env_embedding is not None:
+            gamma, beta = self.env_proj(env_embedding).chunk(2, dim=1)
+            gamma = 0.20 * torch.tanh(gamma).view(
+                batch_size,
+                self.num_bases + self.num_directional_bases,
+                scale * scale,
+                1,
+                1,
+            )
+            beta = 0.05 * torch.tanh(beta).view(
+                batch_size,
+                self.num_bases + self.num_directional_bases,
+                scale * scale,
+                1,
+                1,
+            )
+            all_logits = torch.cat([sep_logits, dir_logits], dim=1)
+            all_logits = all_logits * (1.0 + gamma) + beta
+            sep_logits = all_logits[:, : self.num_bases]
+            dir_logits = all_logits[:, self.num_bases :]
+
+        separable_basis = self._build_separable_basis(features.device, features.dtype)
+        directional_basis = self._normalize_2d_bank(self.directional_bank.to(device=features.device, dtype=features.dtype))
+
+        separable_coefficients = torch.tanh(sep_logits)
+        separable_residual = torch.einsum("bqshw,qn->bnshw", separable_coefficients, separable_basis)
+        separable_residual = separable_residual / max(self.num_bases**0.5, 1.0)
+
+        if directional_priors is None:
+            directional_priors = estimate_directional_priors(guidance if guidance is not None else features[:, :3])
+        directional_weights = directional_priors.unsqueeze(2)
+        directional_coefficients = torch.tanh(dir_logits) * (
+            1.0 + self.directional_prior_strength * (directional_weights - 0.25)
+        )
+        directional_residual = torch.einsum("bdshw,dn->bnshw", directional_coefficients * directional_weights, directional_basis)
+        directional_residual = directional_residual / max(self.num_directional_bases**0.5, 1.0)
+
+        mix = direction_mix.view(batch_size, 1, scale * scale, height, width)
+        amplitude = amplitude.view(batch_size, 1, scale * scale, height, width)
+        residual = (1.0 - mix) * separable_residual + mix * directional_residual
+        residual = residual * amplitude
+        residual = residual * self.residual_scale
+        residual = residual - residual.mean(dim=1, keepdim=True)
+
+        raw_logits = torch.cat(
+            [
+                sep_logits.view(batch_size, self.num_bases * scale * scale, height, width),
+                dir_logits.view(batch_size, self.num_directional_bases * scale * scale, height, width),
+            ],
+            dim=1,
+        )
+        return raw_logits, residual
 
 
 class ComplexityRouter(nn.Module):
@@ -325,6 +582,7 @@ class ComplexityRouter(nn.Module):
 __all__ = [
     "BasisResidualWeightHead",
     "ComplexityRouter",
+    "DirectionAwareSeparableWeightHead",
     "DepthwiseSeparableConv",
     "FeatureDistillationBlock",
     "ResidualFeatureBlock",
@@ -332,6 +590,7 @@ __all__ = [
     "StatisticalEnvironmentEncoder",
     "TaskResidualWeightHead",
     "build_task_priors",
+    "estimate_directional_priors",
     "estimate_environment_stats",
     "estimate_scene_scores",
     "rgb_to_luma",

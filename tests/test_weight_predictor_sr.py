@@ -81,6 +81,9 @@ class WeightPredictorModelTests(unittest.TestCase):
                 "denoise_strength": 0.35,
                 "env_strength": 0.25,
                 "residual_scale": 0.1,
+                "weight_head_type": "directional_separable",
+                "num_kernel_bases": 10,
+                "directional_prior_strength": 0.55,
             }
         )
 
@@ -99,6 +102,7 @@ class WeightPredictorModelTests(unittest.TestCase):
             self.assertEqual(details["task_coefficients"].shape, (2, 3))
             self.assertEqual(details["detail_prior"].shape, (2, 1, 8, 10))
             self.assertEqual(details["denoise_prior"].shape, (2, 1, 8, 10))
+            self.assertEqual(details["directional_priors"].shape, (2, 4, 8, 10))
             self.assertEqual(details["blend_map"].shape, (2, scale * scale, 8, 10))
             self.assertEqual(details["complexity_prior"].shape, (2, scale * scale, 8, 10))
             self.assertEqual(details["learned_gate"].shape, (2, scale * scale, 8, 10))
@@ -245,7 +249,7 @@ class StageTrainingTests(unittest.TestCase):
                 "num_blocks": 4,
                 "upscale": 2,
                 "ablation_mode": "weight_predictor",
-                "weight_head_type": "basis",
+                "weight_head_type": "directional_separable",
                 "num_kernel_bases": 12,
             }
         )
@@ -257,7 +261,7 @@ class StageTrainingTests(unittest.TestCase):
                 "num_blocks": 4,
                 "upscale": 4,
                 "ablation_mode": "weight_predictor",
-                "weight_head_type": "basis",
+                "weight_head_type": "directional_separable",
                 "num_kernel_bases": 12,
             }
         )

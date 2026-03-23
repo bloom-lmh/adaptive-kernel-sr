@@ -39,6 +39,7 @@ def build_model(config: dict) -> TunnelAdaptiveSRNet:
         weight_head_type=config.get("weight_head_type", "basis"),
         num_kernel_bases=config.get("num_kernel_bases", 10),
         detail_modulation_strength=config.get("detail_modulation_strength", 0.0),
+        directional_prior_strength=config.get("directional_prior_strength", 0.55),
     )
 
 

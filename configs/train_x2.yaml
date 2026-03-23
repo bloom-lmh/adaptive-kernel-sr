@@ -43,8 +43,9 @@ model:
   ablation_mode: hybrid_router
   backbone_type: distillation
   distillation_rate: 0.5
-  weight_head_type: basis
+  weight_head_type: directional_separable
   num_kernel_bases: 12
+  directional_prior_strength: 0.45
   cubic_a: -0.75
   padding_mode: reflect
   router_prior_mix: 0.55
@@ -76,8 +77,9 @@ train:
       model:
         ablation_mode: weight_predictor
         backbone_type: distillation
-        weight_head_type: basis
+        weight_head_type: directional_separable
         num_kernel_bases: 12
+        directional_prior_strength: 0.40
         default_task_mode: sr_only
         sharpen_strength: 0.0
         denoise_strength: 0.0
@@ -117,8 +119,9 @@ train:
       model:
         ablation_mode: weight_predictor
         backbone_type: distillation
-        weight_head_type: basis
+        weight_head_type: directional_separable
         num_kernel_bases: 12
+        directional_prior_strength: 0.48
         default_task_mode: sr_only
         sharpen_strength: 0.0
         denoise_strength: 0.0
@@ -168,8 +171,9 @@ train:
       model:
         ablation_mode: weight_predictor
         backbone_type: distillation
-        weight_head_type: basis
+        weight_head_type: directional_separable
         num_kernel_bases: 12
+        directional_prior_strength: 0.50
         default_task_mode: sr_only
         sharpen_strength: 0.0
         denoise_strength: 0.0
