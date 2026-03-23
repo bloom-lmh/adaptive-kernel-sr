@@ -207,6 +207,27 @@ class WeightPredictorModelTests(unittest.TestCase):
         self.assertIn("stage1_details", details)
         self.assertIn("stage2_details", details)
 
+    def test_progressive_model_backward_is_finite(self) -> None:
+        model = build_model(
+            {
+                "name": "ProgressiveKernelSRNet",
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 4,
+                "ablation_mode": "weight_predictor",
+                "weight_head_type": "directional_separable",
+                "num_kernel_bases": 10,
+            }
+        )
+        model.train()
+        lr = torch.rand(1, 3, 8, 8, requires_grad=True)
+        output = model(lr)
+        loss = output.mean()
+        loss.backward()
+        self.assertTrue(torch.isfinite(output).all())
+        self.assertTrue(torch.isfinite(lr.grad).all())
+
 
 class StageTrainingTests(unittest.TestCase):
     def test_apply_train_stage_config_merges_stage_settings(self) -> None:

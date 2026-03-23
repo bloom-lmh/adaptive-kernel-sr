@@ -142,10 +142,12 @@ class ProgressiveKernelSRNet(nn.Module):
 
         if not return_details:
             mid = self.stage_model(x, **stage_kwargs)
+            mid = mid.clamp(0.0, 1.0)
             output = self.stage_model(mid, **stage_kwargs)
             return output
 
         mid, stage1_details = self.stage_model(x, return_details=True, **stage_kwargs)
+        mid = mid.clamp(0.0, 1.0)
         output, stage2_details = self.stage_model(mid, return_details=True, **stage_kwargs)
         details = {
             "progressive": True,
