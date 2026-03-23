@@ -188,6 +188,25 @@ class WeightPredictorModelTests(unittest.TestCase):
             self.assertEqual(output.shape, (1, 3, 16, 16))
             self.assertEqual(details["ablation_mode"], ablation_mode)
 
+    def test_progressive_model_supports_x4(self) -> None:
+        model = build_model(
+            {
+                "name": "ProgressiveKernelSRNet",
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 4,
+                "ablation_mode": "weight_predictor",
+                "weight_head_type": "directional_separable",
+                "num_kernel_bases": 10,
+            }
+        )
+        output, details = model(torch.rand(1, 3, 8, 8), return_details=True)
+        self.assertEqual(output.shape, (1, 3, 32, 32))
+        self.assertTrue(details["progressive"])
+        self.assertIn("stage1_details", details)
+        self.assertIn("stage2_details", details)
+
 
 class StageTrainingTests(unittest.TestCase):
     def test_apply_train_stage_config_merges_stage_settings(self) -> None:
@@ -331,6 +350,37 @@ class StageTrainingTests(unittest.TestCase):
             checkpoint = load_checkpoint(x4_model, checkpoint_path, strict=False)
         self.assertGreater(len(checkpoint.get("loaded_keys", [])), 0)
         self.assertGreater(len(checkpoint.get("skipped_keys", [])), 0)
+
+    def test_progressive_model_can_load_x2_checkpoint(self) -> None:
+        x2_model = build_model(
+            {
+                "name": "TunnelAdaptiveSRNet",
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 2,
+                "ablation_mode": "weight_predictor",
+                "weight_head_type": "directional_separable",
+                "num_kernel_bases": 10,
+            }
+        )
+        progressive_model = build_model(
+            {
+                "name": "ProgressiveKernelSRNet",
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 4,
+                "ablation_mode": "weight_predictor",
+                "weight_head_type": "directional_separable",
+                "num_kernel_bases": 10,
+            }
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            checkpoint_path = Path(temp_dir) / "x2_to_progressive.pth"
+            save_checkpoint({"model": x2_model.state_dict()}, checkpoint_path)
+            checkpoint = load_checkpoint(progressive_model, checkpoint_path, strict=False)
+        self.assertGreater(len(checkpoint.get("loaded_keys", [])), 0)
 
 
 if __name__ == "__main__":

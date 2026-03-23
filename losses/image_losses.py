@@ -156,6 +156,7 @@ class DistillationLoss(nn.Module):
                 self.weight_weight > 0
                 and isinstance(student_weights, torch.Tensor)
                 and isinstance(teacher_weights, torch.Tensor)
+                and student_weights.shape == teacher_weights.shape
             ):
                 weights = F.l1_loss(student_weights, teacher_weights)
 
@@ -165,6 +166,7 @@ class DistillationLoss(nn.Module):
                 self.adaptive_weight_weight > 0
                 and isinstance(student_adaptive, torch.Tensor)
                 and isinstance(teacher_adaptive, torch.Tensor)
+                and student_adaptive.shape == teacher_adaptive.shape
             ):
                 adaptive = F.l1_loss(student_adaptive, teacher_adaptive)
 

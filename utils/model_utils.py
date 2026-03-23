@@ -25,6 +25,9 @@ def load_checkpoint(
 ) -> dict[str, Any]:
     checkpoint = torch.load(checkpoint_path, map_location="cpu")
     model_state = checkpoint["model"] if "model" in checkpoint else checkpoint
+    remap_fn = getattr(model, "remap_checkpoint_state_dict", None)
+    if callable(remap_fn):
+        model_state = remap_fn(model_state)
     if strict:
         model.load_state_dict(model_state, strict=True)
         checkpoint["loaded_keys"] = list(model_state.keys())

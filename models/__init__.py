@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from models.progressive_tunnel_adaptive_sr import ProgressiveKernelSRNet
 from models.reconstruction import DifferentiableBicubicReconstructionLayer
 from models.tunnel_adaptive_sr import ABLATION_TO_RECONSTRUCTION, TunnelAdaptiveSRNet
 
 
-def build_model(config: dict) -> TunnelAdaptiveSRNet:
+def build_model(config: dict) -> TunnelAdaptiveSRNet | ProgressiveKernelSRNet:
     name = config.get("name", "TunnelAdaptiveSRNet")
-    if name != "TunnelAdaptiveSRNet":
+    if name not in {"TunnelAdaptiveSRNet", "ProgressiveKernelSRNet"}:
         raise ValueError(f"Unsupported model name: {name}")
     legacy_mode = config.get("mode", "")
     legacy_to_ablation = {
@@ -14,7 +15,8 @@ def build_model(config: dict) -> TunnelAdaptiveSRNet:
         "learned_weight": "weight_predictor",
         "hybrid": "hybrid_router",
     }
-    return TunnelAdaptiveSRNet(
+    model_cls = TunnelAdaptiveSRNet if name == "TunnelAdaptiveSRNet" else ProgressiveKernelSRNet
+    return model_cls(
         in_channels=config.get("in_channels", 3),
         out_channels=config.get("out_channels", 3),
         feat_channels=config.get("feat_channels", 48),
@@ -46,6 +48,7 @@ def build_model(config: dict) -> TunnelAdaptiveSRNet:
 __all__ = [
     "ABLATION_TO_RECONSTRUCTION",
     "DifferentiableBicubicReconstructionLayer",
+    "ProgressiveKernelSRNet",
     "TunnelAdaptiveSRNet",
     "build_model",
 ]
