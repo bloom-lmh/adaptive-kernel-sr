@@ -1,0 +1,13 @@
+torch>=2.2.0
+torchvision>=0.17.0
+numpy>=1.24.0
+Pillow>=10.0.0
+opencv-python>=4.8.0
+PyYAML>=6.0.0
+tqdm>=4.66.0
+requests>=2.31.0
+tensorboard>=2.15.0
+lpips>=0.1.4
+thop>=0.1.1
+onnx>=1.15.0
+onnxscript>=0.6.0

@@ -1,0 +1,202 @@
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+import torch
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from models import build_model
+from models.reconstruction import DifferentiableBicubicReconstructionLayer
+from utils import count_parameters
+from utils.training import apply_train_stage_config, configure_model_trainable_modules
+
+
+class ReconstructionLayerTests(unittest.TestCase):
+    def test_fixed_weights_are_normalized_and_constant_preserving(self) -> None:
+        layer = DifferentiableBicubicReconstructionLayer(scale=4)
+        fixed_weights = layer.get_fixed_weights(
+            batch_size=2,
+            height=5,
+            width=7,
+            device=torch.device("cpu"),
+            dtype=torch.float32,
+        )
+        self.assertEqual(fixed_weights.shape, (2, 16, 16, 5, 7))
+        torch.testing.assert_close(
+            fixed_weights.sum(dim=1),
+            torch.ones(2, 16, 5, 7),
+            atol=1e-5,
+            rtol=1e-5,
+        )
+
+        lr = torch.ones(1, 3, 5, 7)
+        output, details = layer(lr, mode="fixed_bicubic", return_details=True)
+        self.assertEqual(output.shape, (1, 3, 20, 28))
+        torch.testing.assert_close(output, torch.ones_like(output), atol=1e-5, rtol=1e-5)
+        self.assertEqual(details["mode"], "fixed_bicubic")
+
+    def test_hybrid_with_zero_gate_matches_fixed_bicubic(self) -> None:
+        layer = DifferentiableBicubicReconstructionLayer(scale=2)
+        lr = torch.rand(1, 3, 6, 8)
+        adaptive_logits = torch.randn(1, 16 * 4, 6, 8)
+        zero_gate = torch.zeros(1, 4, 6, 8)
+
+        fixed_output = layer(lr, mode="fixed_bicubic")
+        hybrid_output = layer(
+            lr,
+            adaptive_logits=adaptive_logits,
+            mode="hybrid",
+            blend_map=zero_gate,
+        )
+        torch.testing.assert_close(hybrid_output, fixed_output, atol=1e-6, rtol=1e-6)
+
+
+class WeightPredictorModelTests(unittest.TestCase):
+    @staticmethod
+    def _build_model(scale: int, ablation_mode: str = "hybrid_router", task_mode: str = "auto") -> torch.nn.Module:
+        return build_model(
+            {
+                "name": "TunnelAdaptiveSRNet",
+                "in_channels": 3,
+                "out_channels": 3,
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": scale,
+                "ablation_mode": ablation_mode,
+                "cubic_a": -0.75,
+                "router_prior_mix": 0.55,
+                "complexity_temperature": 6.0,
+                "default_task_mode": task_mode,
+                "enable_sharpen_head": True,
+                "enable_denoise_head": True,
+                "sr_strength": 1.0,
+                "sharpen_strength": 0.35,
+                "denoise_strength": 0.35,
+                "env_strength": 0.25,
+                "residual_scale": 0.1,
+            }
+        )
+
+    def test_model_supports_x2_and_x4_and_preserves_weight_sum(self) -> None:
+        for scale in (2, 4):
+            model = self._build_model(scale=scale, ablation_mode="hybrid_router")
+            model.eval()
+            lr = torch.rand(2, 3, 8, 10)
+            output, details = model(lr, return_details=True)
+
+            self.assertEqual(output.shape, (2, 3, 8 * scale, 10 * scale))
+            self.assertEqual(details["weights"].shape, (2, 16, scale * scale, 8, 10))
+            self.assertEqual(details["adaptive_weights"].shape, (2, 16, scale * scale, 8, 10))
+            self.assertEqual(details["environment_stats"].shape, (2, 3))
+            self.assertEqual(details["scene_scores"].shape, (2, 4))
+            self.assertEqual(details["task_coefficients"].shape, (2, 3))
+            self.assertEqual(details["detail_prior"].shape, (2, 1, 8, 10))
+            self.assertEqual(details["denoise_prior"].shape, (2, 1, 8, 10))
+            self.assertEqual(details["blend_map"].shape, (2, scale * scale, 8, 10))
+            self.assertEqual(details["complexity_prior"].shape, (2, scale * scale, 8, 10))
+            self.assertEqual(details["learned_gate"].shape, (2, scale * scale, 8, 10))
+            torch.testing.assert_close(
+                details["weights"].sum(dim=1),
+                torch.ones(2, scale * scale, 8, 10),
+                atol=1e-4,
+                rtol=1e-4,
+            )
+            self.assertLess(count_parameters(model), 1_000_000)
+
+    def test_manual_task_modes_switch_coefficients(self) -> None:
+        lr = torch.rand(1, 3, 8, 8)
+
+        sr_only_model = self._build_model(scale=2, task_mode="sr_only")
+        _, sr_only = sr_only_model(lr, return_details=True)
+        self.assertGreater(float(sr_only["task_coefficients"][0, 0]), 0.0)
+        self.assertEqual(float(sr_only["task_coefficients"][0, 1]), 0.0)
+        self.assertEqual(float(sr_only["task_coefficients"][0, 2]), 0.0)
+
+        sharp_model = self._build_model(scale=2, task_mode="sr_sharpen")
+        _, sharp = sharp_model(lr, return_details=True)
+        self.assertGreater(float(sharp["task_coefficients"][0, 1]), 0.0)
+        self.assertEqual(float(sharp["task_coefficients"][0, 2]), 0.0)
+
+        denoise_model = self._build_model(scale=2, task_mode="sr_denoise")
+        _, denoise = denoise_model(lr, return_details=True)
+        self.assertEqual(float(denoise["task_coefficients"][0, 1]), 0.0)
+        self.assertGreater(float(denoise["task_coefficients"][0, 2]), 0.0)
+
+    def test_gradients_flow_in_modular_hybrid_mode(self) -> None:
+        model = self._build_model(scale=4, ablation_mode="hybrid_router", task_mode="sr_sharpen_denoise")
+        model.train()
+        lr = torch.rand(1, 3, 8, 8, requires_grad=True)
+        output = model(lr)
+        loss = output.mean()
+        loss.backward()
+
+        self.assertIsNotNone(lr.grad)
+        self.assertGreater(float(lr.grad.abs().sum()), 0.0)
+        parameter_grads = [parameter.grad for parameter in model.parameters() if parameter.requires_grad]
+        self.assertTrue(any(grad is not None and float(grad.abs().sum()) > 0.0 for grad in parameter_grads))
+
+    def test_all_ablation_modes_forward(self) -> None:
+        lr = torch.rand(1, 3, 8, 8)
+        for ablation_mode in ("bicubic_only", "weight_predictor", "env_adapter", "hybrid_router"):
+            model = self._build_model(scale=2, ablation_mode=ablation_mode)
+            model.eval()
+            output, details = model(lr, return_details=True)
+            self.assertEqual(output.shape, (1, 3, 16, 16))
+            self.assertEqual(details["ablation_mode"], ablation_mode)
+
+
+class StageTrainingTests(unittest.TestCase):
+    def test_apply_train_stage_config_merges_stage_settings(self) -> None:
+        config = {
+            "experiment_name": "demo",
+            "model": {"default_task_mode": "auto", "sharpen_strength": 0.35},
+            "train": {
+                "epochs": 100,
+                "lr": 2e-4,
+                "stage_plan": {
+                    "sharpen": {
+                        "experiment_suffix": "stage_sharpen",
+                        "model": {"default_task_mode": "sr_sharpen", "sharpen_strength": 0.5},
+                        "train": {"epochs": 20, "lr": 1e-4},
+                        "trainable_modules": ["sharpen_head"],
+                    }
+                },
+            },
+        }
+        updated, stage_cfg = apply_train_stage_config(config, "sharpen")
+        self.assertIsNotNone(stage_cfg)
+        self.assertEqual(updated["experiment_name"], "demo_stage_sharpen")
+        self.assertEqual(updated["model"]["default_task_mode"], "sr_sharpen")
+        self.assertEqual(updated["model"]["sharpen_strength"], 0.5)
+        self.assertEqual(updated["train"]["epochs"], 20)
+        self.assertEqual(updated["train"]["lr"], 1e-4)
+        self.assertEqual(updated["train"]["active_stage"], "sharpen")
+
+    def test_configure_model_trainable_modules_freezes_non_stage_modules(self) -> None:
+        model = build_model(
+            {
+                "name": "TunnelAdaptiveSRNet",
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 2,
+                "ablation_mode": "hybrid_router",
+            }
+        )
+        enabled, missing = configure_model_trainable_modules(model, ["sharpen_head", "environment_encoder"])
+        self.assertEqual(enabled, ["sharpen_head", "environment_encoder"])
+        self.assertEqual(missing, [])
+        sharpen_params = [parameter.requires_grad for parameter in model.sharpen_head.parameters()]
+        self.assertTrue(all(sharpen_params))
+        sr_params = [parameter.requires_grad for parameter in model.sr_head.parameters()]
+        self.assertTrue(not any(sr_params))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,221 @@
+from __future__ import annotations
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+def rgb_to_luma(x: torch.Tensor) -> torch.Tensor:
+    if x.size(1) == 1:
+        return x
+    weights = x.new_tensor([0.299, 0.587, 0.114]).view(1, 3, 1, 1)
+    return (x[:, :3] * weights).sum(dim=1, keepdim=True)
+
+
+def _normalize_map(x: torch.Tensor) -> torch.Tensor:
+    min_value = x.amin(dim=(2, 3), keepdim=True)
+    max_value = x.amax(dim=(2, 3), keepdim=True)
+    return (x - min_value) / (max_value - min_value + 1e-6)
+
+
+def estimate_environment_stats(x: torch.Tensor) -> torch.Tensor:
+    luma = rgb_to_luma(x)
+    brightness = luma.mean(dim=(2, 3))
+    contrast = luma.std(dim=(2, 3), unbiased=False)
+    local_mean = F.avg_pool2d(luma, kernel_size=3, stride=1, padding=1)
+    noise = (luma - local_mean).abs().mean(dim=(2, 3))
+    return torch.cat([brightness, contrast, noise], dim=1)
+
+
+def estimate_scene_scores(x: torch.Tensor) -> torch.Tensor:
+    stats = estimate_environment_stats(x)
+    brightness = stats[:, 0:1]
+    contrast = stats[:, 1:2]
+    noise = stats[:, 2:3]
+
+    darkness = ((0.45 - brightness) / 0.45).clamp(0.0, 1.0)
+    low_contrast = ((0.12 - contrast) / 0.12).clamp(0.0, 1.0)
+    noise_score = (noise / 0.08).clamp(0.0, 1.0)
+    highlight = ((brightness - 0.75) / 0.25).clamp(0.0, 1.0)
+    return torch.cat([darkness, low_contrast, noise_score, highlight], dim=1)
+
+
+def build_task_priors(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    luma = rgb_to_luma(x)
+    sobel_x = x.new_tensor([[1.0, 0.0, -1.0], [2.0, 0.0, -2.0], [1.0, 0.0, -1.0]]).view(1, 1, 3, 3) / 8.0
+    sobel_y = x.new_tensor([[1.0, 2.0, 1.0], [0.0, 0.0, 0.0], [-1.0, -2.0, -1.0]]).view(1, 1, 3, 3) / 8.0
+    grad_x = F.conv2d(luma, sobel_x, padding=1)
+    grad_y = F.conv2d(luma, sobel_y, padding=1)
+    detail_prior = _normalize_map(torch.sqrt(grad_x.pow(2) + grad_y.pow(2) + 1e-6))
+
+    local_mean = F.avg_pool2d(luma, kernel_size=3, stride=1, padding=1)
+    local_var = F.avg_pool2d((luma - local_mean).pow(2), kernel_size=5, stride=1, padding=2)
+    noise_prior = _normalize_map((luma - local_mean).abs() + local_var.sqrt())
+    flat_prior = (1.0 - detail_prior).clamp(0.0, 1.0)
+    return detail_prior, flat_prior, noise_prior
+
+
+class DepthwiseSeparableConv(nn.Module):
+    def __init__(self, in_channels: int, out_channels: int, stride: int = 1) -> None:
+        super().__init__()
+        self.depthwise = nn.Conv2d(
+            in_channels,
+            in_channels,
+            kernel_size=3,
+            stride=stride,
+            padding=1,
+            groups=in_channels,
+            bias=True,
+        )
+        self.pointwise = nn.Conv2d(in_channels, out_channels, kernel_size=1, bias=True)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.pointwise(self.depthwise(x))
+
+
+class SqueezeExcite(nn.Module):
+    def __init__(self, channels: int, reduction: int = 8) -> None:
+        super().__init__()
+        hidden = max(8, channels // reduction)
+        self.pool = nn.AdaptiveAvgPool2d(1)
+        self.fc = nn.Sequential(
+            nn.Conv2d(channels, hidden, kernel_size=1),
+            nn.GELU(),
+            nn.Conv2d(hidden, channels, kernel_size=1),
+            nn.Sigmoid(),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        weights = self.fc(self.pool(x))
+        return x * weights
+
+
+class ResidualFeatureBlock(nn.Module):
+    def __init__(self, channels: int) -> None:
+        super().__init__()
+        self.conv1 = DepthwiseSeparableConv(channels, channels)
+        self.conv2 = DepthwiseSeparableConv(channels, channels)
+        self.channel_gate = SqueezeExcite(channels)
+        self.activation = nn.GELU()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        residual = x
+        out = self.activation(self.conv1(x))
+        out = self.conv2(out)
+        out = self.channel_gate(out)
+        return residual + 0.1 * out
+
+
+class StatisticalEnvironmentEncoder(nn.Module):
+    def __init__(self, embedding_dim: int, hidden_dim: int | None = None) -> None:
+        super().__init__()
+        hidden = hidden_dim or max(embedding_dim, 16)
+        self.encoder = nn.Sequential(
+            nn.Linear(3, hidden),
+            nn.GELU(),
+            nn.Linear(hidden, embedding_dim),
+        )
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        stats = estimate_environment_stats(x)
+        embedding = self.encoder(stats)
+        return embedding, stats
+
+
+class TaskResidualWeightHead(nn.Module):
+    def __init__(
+        self,
+        feat_channels: int,
+        weight_channels: int,
+        residual_scale: float = 0.1,
+        cond_dim: int | None = None,
+    ) -> None:
+        super().__init__()
+        self.weight_channels = weight_channels
+        self.residual_scale = residual_scale
+        self.body = nn.Sequential(
+            nn.Conv2d(feat_channels, feat_channels, kernel_size=3, stride=1, padding=1),
+            nn.GELU(),
+            nn.Conv2d(feat_channels, weight_channels, kernel_size=1, stride=1, padding=0),
+        )
+        self.env_proj = nn.Linear(cond_dim, weight_channels * 2) if cond_dim is not None else None
+
+    def forward(
+        self,
+        features: torch.Tensor,
+        env_embedding: torch.Tensor | None = None,
+        scale: int = 4,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        raw_logits = self.body(features)
+        modulated_logits = raw_logits
+
+        if self.env_proj is not None and env_embedding is not None:
+            gamma, beta = self.env_proj(env_embedding).chunk(2, dim=1)
+            gamma = 0.25 * torch.tanh(gamma).unsqueeze(-1).unsqueeze(-1)
+            beta = 0.05 * torch.tanh(beta).unsqueeze(-1).unsqueeze(-1)
+            modulated_logits = raw_logits * (1.0 + gamma) + beta
+
+        batch_size, _, height, width = modulated_logits.shape
+        residual = torch.tanh(modulated_logits) * self.residual_scale
+        residual = residual.view(batch_size, 16, scale * scale, height, width)
+        residual = residual - residual.mean(dim=1, keepdim=True)
+        return raw_logits, residual
+
+
+class ComplexityRouter(nn.Module):
+    def __init__(
+        self,
+        feat_channels: int,
+        subpixel_channels: int,
+        cond_dim: int,
+        prior_mix: float = 0.5,
+        complexity_temperature: float = 6.0,
+    ) -> None:
+        super().__init__()
+        self.subpixel_channels = subpixel_channels
+        self.prior_mix = prior_mix
+        self.complexity_temperature = complexity_temperature
+
+        hidden = max(8, feat_channels // 2)
+        self.head = nn.Sequential(
+            nn.Conv2d(feat_channels, hidden, kernel_size=3, stride=1, padding=1),
+            nn.GELU(),
+            nn.Conv2d(hidden, subpixel_channels, kernel_size=1, stride=1, padding=0),
+        )
+        self.bias_proj = nn.Linear(cond_dim, subpixel_channels)
+
+    def build_complexity_prior(self, x: torch.Tensor) -> torch.Tensor:
+        detail_prior, _, noise_prior = build_task_priors(x)
+        complexity = 0.7 * detail_prior + 0.3 * noise_prior
+        prior = torch.sigmoid((complexity - 0.5) * self.complexity_temperature)
+        return prior.expand(-1, self.subpixel_channels, -1, -1)
+
+    def forward(
+        self,
+        features: torch.Tensor,
+        lr: torch.Tensor,
+        env_embedding: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        learned_logits = self.head(features)
+        if env_embedding is not None:
+            learned_logits = learned_logits + self.bias_proj(env_embedding).unsqueeze(-1).unsqueeze(-1)
+
+        learned_gate = torch.sigmoid(learned_logits)
+        prior_gate = self.build_complexity_prior(lr)
+        blend_map = (1.0 - self.prior_mix) * prior_gate + self.prior_mix * learned_gate
+        blend_map = blend_map.clamp(0.0, 1.0)
+        return blend_map, prior_gate, learned_gate
+
+
+__all__ = [
+    "ComplexityRouter",
+    "DepthwiseSeparableConv",
+    "ResidualFeatureBlock",
+    "SqueezeExcite",
+    "StatisticalEnvironmentEncoder",
+    "TaskResidualWeightHead",
+    "build_task_priors",
+    "estimate_environment_stats",
+    "estimate_scene_scores",
+    "rgb_to_luma",
+]

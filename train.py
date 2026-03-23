@@ -1,0 +1,453 @@
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from typing import Any
+
+import torch
+import yaml
+from torch.optim import AdamW
+from torch.optim.lr_scheduler import CosineAnnealingLR
+from torch.utils.data import DataLoader
+from torch.utils.tensorboard import SummaryWriter
+from tqdm import tqdm
+
+from datasets import OnTheFlyTunnelDataset, PairedImageDataset
+from losses import build_loss
+from models import build_model
+from utils import (
+    AverageMeter,
+    CSVLogger,
+    LPIPSMetric,
+    apply_train_stage_config,
+    count_parameters,
+    configure_model_trainable_modules,
+    ensure_dir,
+    get_logger,
+    load_checkpoint,
+    load_config,
+    sanitize_metric_dict,
+    save_checkpoint,
+    save_image,
+    seed_everything,
+    summarize_trainable_parameters,
+    summarize_image_quality,
+)
+
+
+class NoOpOptimizer:
+    def __init__(self) -> None:
+        self.param_groups = [{"lr": 0.0}]
+
+    def zero_grad(self, set_to_none: bool = True) -> None:
+        return None
+
+    def state_dict(self) -> dict[str, Any]:
+        return {"noop": True}
+
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        return None
+
+
+class NoOpScheduler:
+    def step(self) -> None:
+        return None
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Train tunnel adaptive image super-resolution model.")
+    parser.add_argument("--config", type=str, required=True, help="Path to YAML config.")
+    parser.add_argument(
+        "--ablation_mode",
+        type=str,
+        default="",
+        choices=["", "bicubic_only", "weight_predictor", "env_adapter", "hybrid_router"],
+        help="Optional ablation override.",
+    )
+    parser.add_argument("--resume", type=str, default="", help="Optional checkpoint override.")
+    parser.add_argument("--train_stage", type=str, default="", help="Optional staged-training preset name.")
+    parser.add_argument(
+        "--task_mode",
+        type=str,
+        default="",
+        choices=["", "sr_only", "sr_sharpen", "sr_denoise", "sr_sharpen_denoise", "auto"],
+        help="Optional task-mode override for the modular system.",
+    )
+    parser.add_argument("--sr_strength", type=float, default=-1.0, help="Optional SR strength override.")
+    parser.add_argument("--sharpen_strength", type=float, default=-1.0, help="Optional sharpening strength override.")
+    parser.add_argument("--denoise_strength", type=float, default=-1.0, help="Optional denoising strength override.")
+    parser.add_argument("--env_strength", type=float, default=-1.0, help="Optional environment adaptation strength override.")
+    return parser.parse_args()
+
+
+def resolve_device(device_name: str) -> torch.device:
+    if device_name == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    return torch.device(device_name)
+
+
+def build_dataloaders(config: dict[str, Any], device: torch.device) -> tuple[DataLoader, DataLoader | None]:
+    data_cfg = config["data"]
+    num_workers = int(data_cfg.get("num_workers", 4))
+    persistent_workers = num_workers > 0
+    train_dataset = OnTheFlyTunnelDataset(
+        hr_dirs=data_cfg["train_hr_dirs"],
+        patch_size=data_cfg["patch_size"],
+        scale=data_cfg["scale"],
+        repeat=data_cfg.get("train_repeat", 1),
+        augment=data_cfg.get("augment", True),
+        degradation_preset=data_cfg.get("train_degradation_preset", "tunnel"),
+        degradation_cfg=data_cfg.get("train_degradation", {}),
+    )
+    pin_memory = device.type == "cuda"
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=config["train"]["batch_size"],
+        shuffle=True,
+        num_workers=num_workers,
+        drop_last=True,
+        pin_memory=pin_memory,
+        persistent_workers=persistent_workers,
+    )
+
+    val_loader: DataLoader | None = None
+    val_hr_dir = data_cfg.get("val_hr_dir")
+    val_lr_dir = data_cfg.get("val_lr_dir")
+    if val_hr_dir and val_lr_dir and Path(val_hr_dir).exists() and Path(val_lr_dir).exists():
+        val_dataset = PairedImageDataset(val_hr_dir, val_lr_dir, scale=data_cfg["scale"])
+        val_num_workers = max(1, num_workers // 2)
+        val_loader = DataLoader(
+            val_dataset,
+            batch_size=1,
+            shuffle=False,
+            num_workers=val_num_workers,
+            pin_memory=pin_memory,
+            persistent_workers=val_num_workers > 0,
+        )
+    return train_loader, val_loader
+
+
+def train_one_epoch(
+    model: torch.nn.Module,
+    loader: DataLoader,
+    criterion: torch.nn.Module,
+    optimizer: torch.optim.Optimizer,
+    scaler: torch.cuda.amp.GradScaler,
+    device: torch.device,
+    epoch: int,
+    config: dict[str, Any],
+    logger,
+) -> dict[str, float]:
+    model.train()
+    amp_enabled = config["train"].get("amp", True) and device.type == "cuda"
+    grad_clip = float(config["train"].get("grad_clip", 0.0))
+    log_interval = int(config["train"].get("log_interval", 50))
+    skipped_updates_logged = False
+
+    loss_meter = AverageMeter()
+    pixel_meter = AverageMeter()
+    ssim_meter = AverageMeter()
+    edge_meter = AverageMeter()
+
+    progress = tqdm(loader, desc=f"Train {epoch}", leave=False)
+    for step, batch in enumerate(progress, start=1):
+        lr = batch["lr"].to(device, non_blocking=True)
+        hr = batch["hr"].to(device, non_blocking=True)
+
+        optimizer.zero_grad(set_to_none=True)
+        with torch.cuda.amp.autocast(enabled=amp_enabled):
+            prediction = model(lr)
+            loss_dict = criterion(prediction, hr)
+            loss = loss_dict["loss"]
+
+        if loss.requires_grad:
+            scaler.scale(loss).backward()
+            if grad_clip > 0:
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+            scaler.step(optimizer)
+            scaler.update()
+        elif not skipped_updates_logged:
+            logger.info("Current model mode produces a fixed baseline; optimizer updates are skipped for this epoch.")
+            skipped_updates_logged = True
+
+        batch_size = lr.size(0)
+        loss_meter.update(loss.item(), batch_size)
+        pixel_meter.update(loss_dict["pixel_loss"].item(), batch_size)
+        ssim_meter.update(loss_dict["ssim_loss"].item(), batch_size)
+        edge_meter.update(loss_dict["edge_loss"].item(), batch_size)
+
+        progress.set_postfix(loss=f"{loss_meter.avg:.4f}", pixel=f"{pixel_meter.avg:.4f}")
+        if step % log_interval == 0:
+            logger.info(
+                "Epoch %d Step %d/%d - loss=%.4f pixel=%.4f ssim=%.4f edge=%.4f",
+                epoch,
+                step,
+                len(loader),
+                loss_meter.avg,
+                pixel_meter.avg,
+                ssim_meter.avg,
+                edge_meter.avg,
+            )
+
+    return {
+        "loss": loss_meter.avg,
+        "pixel_loss": pixel_meter.avg,
+        "ssim_loss": ssim_meter.avg,
+        "edge_loss": edge_meter.avg,
+    }
+
+
+@torch.no_grad()
+def validate(
+    model: torch.nn.Module,
+    loader: DataLoader,
+    device: torch.device,
+    config: dict[str, Any],
+    save_dir: Path | None = None,
+    lpips_metric: LPIPSMetric | None = None,
+) -> dict[str, float]:
+    model.eval()
+    psnr_meter = AverageMeter()
+    ssim_meter = AverageMeter()
+    lpips_meter = AverageMeter()
+    save_images = config["eval"].get("save_images", False) and save_dir is not None
+    max_save_images = int(config["eval"].get("max_save_images", 8))
+    shave_border = int(config["eval"].get("shave_border", config["data"]["scale"]))
+    metric_space = str(config["eval"].get("metric_space", "rgb")).lower()
+
+    for index, batch in enumerate(tqdm(loader, desc="Validate", leave=False), start=1):
+        lr = batch["lr"].to(device, non_blocking=True)
+        hr = batch["hr"].to(device, non_blocking=True)
+        prediction = model(lr).clamp(0.0, 1.0)
+
+        image_metrics = summarize_image_quality(
+            prediction,
+            hr,
+            shave_border=shave_border,
+            data_range=1.0,
+            lpips_metric=lpips_metric,
+            metric_space=metric_space,
+        )
+        psnr_meter.update(image_metrics["psnr"])
+        ssim_meter.update(image_metrics["ssim"])
+        if image_metrics["lpips"] == image_metrics["lpips"]:
+            lpips_meter.update(image_metrics["lpips"])
+
+        if save_images and index <= max_save_images:
+            filename = batch["filename"][0]
+            save_image(prediction, save_dir / filename)
+
+    return {
+        "psnr": psnr_meter.avg,
+        "ssim": ssim_meter.avg,
+        "lpips": lpips_meter.avg if lpips_meter.count > 0 else float("nan"),
+    }
+
+
+def is_better(candidate: float, current_best: float, mode: str) -> bool:
+    if mode == "min":
+        return candidate < current_best
+    return candidate > current_best
+
+
+def main() -> None:
+    args = parse_args()
+    config = load_config(args.config)
+    config, stage_cfg = apply_train_stage_config(config, args.train_stage or None)
+    if args.ablation_mode:
+        config.setdefault("model", {})
+        config["model"]["ablation_mode"] = args.ablation_mode
+        config["experiment_name"] = f"{config['experiment_name']}_{args.ablation_mode}"
+    if args.resume:
+        config.setdefault("train", {})
+        config["train"]["resume"] = args.resume
+    if args.task_mode:
+        config.setdefault("model", {})
+        config["model"]["default_task_mode"] = args.task_mode
+        config["experiment_name"] = f"{config['experiment_name']}_{args.task_mode}"
+    if args.sr_strength >= 0:
+        config.setdefault("model", {})
+        config["model"]["sr_strength"] = args.sr_strength
+    if args.sharpen_strength >= 0:
+        config.setdefault("model", {})
+        config["model"]["sharpen_strength"] = args.sharpen_strength
+    if args.denoise_strength >= 0:
+        config.setdefault("model", {})
+        config["model"]["denoise_strength"] = args.denoise_strength
+    if args.env_strength >= 0:
+        config.setdefault("model", {})
+        config["model"]["env_strength"] = args.env_strength
+
+    seed_everything(config.get("seed", 3407))
+    device = resolve_device(config.get("device", "auto"))
+
+    run_dir = ensure_dir(Path(config["output_dir"]) / config["experiment_name"])
+    checkpoints_dir = ensure_dir(run_dir / "checkpoints")
+    sample_dir = ensure_dir(run_dir / "val_images")
+    with (run_dir / "config.yaml").open("w", encoding="utf-8") as handle:
+        yaml.safe_dump(config, handle, sort_keys=False, allow_unicode=True)
+
+    logger = get_logger(run_dir / "train.log")
+    csv_logger = CSVLogger(
+        run_dir / "metrics.csv",
+        [
+            "epoch",
+            "lr",
+            "train_loss",
+            "train_pixel",
+            "train_ssim",
+            "train_edge",
+            "val_psnr",
+            "val_ssim",
+            "val_lpips",
+        ],
+    )
+    writer = SummaryWriter(log_dir=run_dir / "tensorboard")
+
+    train_loader, val_loader = build_dataloaders(config, device)
+    model = build_model(config["model"]).to(device)
+    enabled_modules: list[str] = ["all"]
+    missing_modules: list[str] = []
+    if stage_cfg is not None:
+        enabled_modules, missing_modules = configure_model_trainable_modules(model, stage_cfg.get("trainable_modules"))
+    trainable_parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
+    if trainable_parameters:
+        optimizer: torch.optim.Optimizer | NoOpOptimizer = AdamW(
+            trainable_parameters,
+            lr=float(config["train"]["lr"]),
+            weight_decay=float(config["train"].get("weight_decay", 0.0)),
+        )
+        scheduler: CosineAnnealingLR | NoOpScheduler = CosineAnnealingLR(optimizer, T_max=int(config["train"]["epochs"]))
+    else:
+        optimizer = NoOpOptimizer()
+        scheduler = NoOpScheduler()
+    criterion = build_loss(config["loss"]).to(device)
+    scaler = torch.cuda.amp.GradScaler(enabled=config["train"].get("amp", True) and device.type == "cuda")
+
+    best_metric_name = config["eval"].get("best_metric", "psnr")
+    best_metric_mode = config["eval"].get("best_metric_mode", "max")
+    best_metric = float("inf") if best_metric_mode == "min" else -float("inf")
+    start_epoch = 1
+
+    resume_path = config["train"].get("resume", "")
+    if resume_path:
+        checkpoint = load_checkpoint(model, resume_path, optimizer=optimizer, scaler=scaler, strict=True)
+        start_epoch = int(checkpoint.get("epoch", 0)) + 1
+        best_metric = float(checkpoint.get("best_metric", best_metric))
+        logger.info("Resumed from %s", resume_path)
+
+    lpips_metric = None
+    if config["eval"].get("compute_lpips_during_train", False):
+        lpips_metric = LPIPSMetric(device)
+        if not lpips_metric.available:
+            logger.info("LPIPS metric unavailable during training validation: %s", lpips_metric.reason)
+
+    logger.info("Device: %s", device)
+    logger.info("Train samples: %d", len(train_loader.dataset))
+    if val_loader is not None:
+        logger.info("Validation samples: %d", len(val_loader.dataset))
+    logger.info("Trainable parameters: %.3f M", count_parameters(model) / 1e6)
+    trainable_count, total_count = summarize_trainable_parameters(model)
+    logger.info("Ablation mode: %s", config["model"].get("ablation_mode", "hybrid_router"))
+    logger.info("Task mode: %s", config["model"].get("default_task_mode", "auto"))
+    logger.info("Active train stage: %s", config["train"].get("active_stage", "none"))
+    logger.info("Trainable modules: %s", ", ".join(enabled_modules))
+    if missing_modules:
+        logger.warning("Missing modules in stage plan: %s", ", ".join(missing_modules))
+    logger.info("Trainable parameter ratio: %.3f M / %.3f M", trainable_count / 1e6, total_count / 1e6)
+
+    total_epochs = int(config["train"]["epochs"])
+    save_interval = int(config["train"].get("save_interval", 5))
+    val_interval = int(config["train"].get("val_interval", 1))
+
+    for epoch in range(start_epoch, total_epochs + 1):
+        train_metrics = train_one_epoch(model, train_loader, criterion, optimizer, scaler, device, epoch, config, logger)
+        scheduler.step()
+
+        writer.add_scalar("train/loss", train_metrics["loss"], epoch)
+        writer.add_scalar("train/pixel_loss", train_metrics["pixel_loss"], epoch)
+        writer.add_scalar("train/ssim_loss", train_metrics["ssim_loss"], epoch)
+        writer.add_scalar("train/edge_loss", train_metrics["edge_loss"], epoch)
+        writer.add_scalar("train/lr", optimizer.param_groups[0]["lr"], epoch)
+
+        val_metrics = {"psnr": 0.0, "ssim": 0.0, "lpips": float("nan")}
+        if val_loader is not None and epoch % val_interval == 0:
+            epoch_save_dir = None
+            if config["eval"].get("save_images", False):
+                epoch_save_dir = sample_dir / f"epoch_{epoch:03d}"
+                ensure_dir(epoch_save_dir)
+            val_metrics = validate(model, val_loader, device, config, save_dir=epoch_save_dir, lpips_metric=lpips_metric)
+            writer.add_scalar("val/psnr", val_metrics["psnr"], epoch)
+            writer.add_scalar("val/ssim", val_metrics["ssim"], epoch)
+            if val_metrics["lpips"] == val_metrics["lpips"]:
+                writer.add_scalar("val/lpips", val_metrics["lpips"], epoch)
+            logger.info(
+                "Epoch %d - val_psnr=%.4f val_ssim=%.4f val_lpips=%s",
+                epoch,
+                val_metrics["psnr"],
+                val_metrics["ssim"],
+                f"{val_metrics['lpips']:.4f}" if val_metrics["lpips"] == val_metrics["lpips"] else "nan",
+            )
+
+            candidate_metric = val_metrics.get(best_metric_name, float("nan"))
+            if candidate_metric == candidate_metric and is_better(candidate_metric, best_metric, best_metric_mode):
+                best_metric = candidate_metric
+                save_checkpoint(
+                    {
+                        "epoch": epoch,
+                        "model": model.state_dict(),
+                        "optimizer": optimizer.state_dict(),
+                        "scaler": scaler.state_dict(),
+                        "best_metric": best_metric,
+                        "best_metric_name": best_metric_name,
+                        "config": config,
+                    },
+                    checkpoints_dir / "best.pth",
+                )
+
+        if epoch % save_interval == 0 or epoch == total_epochs:
+            save_checkpoint(
+                {
+                    "epoch": epoch,
+                    "model": model.state_dict(),
+                    "optimizer": optimizer.state_dict(),
+                    "scaler": scaler.state_dict(),
+                    "best_metric": best_metric,
+                    "best_metric_name": best_metric_name,
+                    "config": config,
+                },
+                checkpoints_dir / "latest.pth",
+            )
+
+        csv_logger.write(
+            sanitize_metric_dict(
+                {
+                    "epoch": epoch,
+                    "lr": optimizer.param_groups[0]["lr"],
+                    "train_loss": train_metrics["loss"],
+                    "train_pixel": train_metrics["pixel_loss"],
+                    "train_ssim": train_metrics["ssim_loss"],
+                    "train_edge": train_metrics["edge_loss"],
+                    "val_psnr": val_metrics["psnr"],
+                    "val_ssim": val_metrics["ssim"],
+                    "val_lpips": val_metrics["lpips"],
+                }
+            )
+        )
+        logger.info(
+            "Epoch %d summary - loss=%.4f pixel=%.4f ssim=%.4f edge=%.4f val_psnr=%.4f",
+            epoch,
+            train_metrics["loss"],
+            train_metrics["pixel_loss"],
+            train_metrics["ssim_loss"],
+            train_metrics["edge_loss"],
+            val_metrics["psnr"],
+        )
+
+    writer.close()
+    logger.info("Training finished. Best %s: %.4f", best_metric_name, best_metric)
+
+
+if __name__ == "__main__":
+    main()

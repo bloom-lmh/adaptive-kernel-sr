@@ -1,0 +1,45 @@
+from __future__ import annotations
+
+from models.reconstruction import DifferentiableBicubicReconstructionLayer
+from models.tunnel_adaptive_sr import ABLATION_TO_RECONSTRUCTION, TunnelAdaptiveSRNet
+
+
+def build_model(config: dict) -> TunnelAdaptiveSRNet:
+    name = config.get("name", "TunnelAdaptiveSRNet")
+    if name != "TunnelAdaptiveSRNet":
+        raise ValueError(f"Unsupported model name: {name}")
+    legacy_mode = config.get("mode", "")
+    legacy_to_ablation = {
+        "fixed_bicubic": "bicubic_only",
+        "learned_weight": "weight_predictor",
+        "hybrid": "hybrid_router",
+    }
+    return TunnelAdaptiveSRNet(
+        in_channels=config.get("in_channels", 3),
+        out_channels=config.get("out_channels", 3),
+        feat_channels=config.get("feat_channels", 48),
+        cond_dim=config.get("cond_dim", 32),
+        num_blocks=config.get("num_blocks", 8),
+        upscale=config.get("upscale", 4),
+        ablation_mode=config.get("ablation_mode", legacy_to_ablation.get(legacy_mode, "hybrid_router")),
+        cubic_a=config.get("cubic_a", -0.75),
+        padding_mode=config.get("padding_mode", "reflect"),
+        router_prior_mix=config.get("router_prior_mix", 0.5),
+        complexity_temperature=config.get("complexity_temperature", 6.0),
+        default_task_mode=config.get("default_task_mode", "auto"),
+        enable_sharpen_head=config.get("enable_sharpen_head", True),
+        enable_denoise_head=config.get("enable_denoise_head", True),
+        sr_strength=config.get("sr_strength", 1.0),
+        sharpen_strength=config.get("sharpen_strength", 0.35),
+        denoise_strength=config.get("denoise_strength", 0.35),
+        env_strength=config.get("env_strength", 0.25),
+        residual_scale=config.get("residual_scale", 0.1),
+    )
+
+
+__all__ = [
+    "ABLATION_TO_RECONSTRUCTION",
+    "DifferentiableBicubicReconstructionLayer",
+    "TunnelAdaptiveSRNet",
+    "build_model",
+]

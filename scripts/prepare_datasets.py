@@ -1,0 +1,185 @@
+from __future__ import annotations
+
+import argparse
+import random
+import sys
+import tarfile
+import zipfile
+from pathlib import Path
+from typing import Iterable
+
+import requests
+from tqdm import tqdm
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from datasets.degradations import DEFAULT_DEGRADATION_CONFIG, build_lr_image
+from utils.image_utils import ensure_dir, list_image_files, load_image, mod_crop, save_image
+
+
+DATASET_URLS = {
+    "div2k_train_hr": [
+        "http://data.vision.ee.ethz.ch/cvl/DIV2K/DIV2K_train_HR.zip",
+    ],
+    "div2k_valid_hr": [
+        "http://data.vision.ee.ethz.ch/cvl/DIV2K/DIV2K_valid_HR.zip",
+    ],
+    "flickr2k": [
+        "https://cv.snu.ac.kr/research/EDSR/Flickr2K.tar",
+        "https://huggingface.co/datasets/goodfellowliu/Flickr2K/resolve/main/Flickr2K.zip",
+    ],
+}
+
+NORMALIZED_DATASET_DIRS = {
+    "div2k_train_hr": "DIV2K_train_HR",
+    "div2k_valid_hr": "DIV2K_valid_HR",
+    "flickr2k": "Flickr2K_HR",
+}
+
+NORMALIZATION_CANDIDATES = {
+    "div2k_train_hr": ["DIV2K_train_HR"],
+    "div2k_valid_hr": ["DIV2K_valid_HR"],
+    "flickr2k": ["Flickr2K", "Flickr2K_HR"],
+}
+
+
+def download_file(url: str, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with requests.get(url, stream=True, timeout=60) as response:
+        response.raise_for_status()
+        total = int(response.headers.get("content-length", 0))
+        with destination.open("wb") as handle, tqdm(total=total, unit="B", unit_scale=True, desc=destination.name) as bar:
+            for chunk in response.iter_content(chunk_size=1024 * 1024):
+                if not chunk:
+                    continue
+                handle.write(chunk)
+                bar.update(len(chunk))
+
+
+def download_with_fallback(urls: Iterable[str], output_root: Path) -> Path:
+    last_error: Exception | None = None
+    for url in urls:
+        archive_name = url.split("/")[-1].split("?")[0]
+        archive_path = output_root / archive_name
+        try:
+            if not archive_path.exists():
+                download_file(url, archive_path)
+            return archive_path
+        except Exception as error:  # noqa: BLE001
+            last_error = error
+            print(f"Failed to download from {url}: {error}")
+            if archive_path.exists() and archive_path.stat().st_size == 0:
+                archive_path.unlink(missing_ok=True)
+    if last_error is None:
+        raise RuntimeError("No download URLs were provided.")
+    raise RuntimeError(f"All download sources failed. Last error: {last_error}") from last_error
+
+
+def extract_archive(archive_path: Path, output_dir: Path) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    if archive_path.suffix == ".zip":
+        with zipfile.ZipFile(archive_path, "r") as archive:
+            archive.extractall(output_dir)
+        return
+    if archive_path.suffix in {".tar", ".gz", ".tgz"} or archive_path.name.endswith(".tar.gz"):
+        with tarfile.open(archive_path, "r:*") as archive:
+            archive.extractall(output_dir)
+        return
+    raise ValueError(f"Unsupported archive format: {archive_path}")
+
+
+def normalize_dataset_dir(dataset_name: str, extract_root: Path) -> None:
+    expected_dir_name = NORMALIZED_DATASET_DIRS.get(dataset_name)
+    if not expected_dir_name:
+        return
+
+    expected_dir = extract_root / expected_dir_name
+    if expected_dir.exists():
+        return
+
+    candidate_names = NORMALIZATION_CANDIDATES.get(dataset_name, [])
+    for candidate_name in candidate_names:
+        candidate = extract_root / candidate_name
+        if candidate.exists() and candidate.name != expected_dir_name:
+            candidate.rename(expected_dir)
+            return
+
+
+def build_pairs(
+    hr_dirs: list[str],
+    output_root: Path,
+    scales: list[int],
+    preset: str,
+    seed: int,
+) -> None:
+    hr_files = list_image_files(hr_dirs)
+    if not hr_files:
+        raise FileNotFoundError(f"No HR images found in: {hr_dirs}")
+
+    for scale in scales:
+        hr_output_dir = ensure_dir(output_root / "HR")
+        lr_output_dir = ensure_dir(output_root / f"LR_{preset}" / f"X{scale}")
+        for index, hr_path in enumerate(tqdm(hr_files, desc=f"Build X{scale} {preset}", leave=False)):
+            image = mod_crop(load_image(hr_path), scale)
+            rng = random.Random(seed + scale * 100000 + index)
+            lr_image = build_lr_image(image, scale=scale, preset=preset, config=DEFAULT_DEGRADATION_CONFIG, rng=rng)
+
+            filename = f"{hr_path.stem}.png"
+            save_image(image, hr_output_dir / filename)
+            save_image(lr_image, lr_output_dir / filename)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Dataset tools for tunnel adaptive SR.")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    download_parser = subparsers.add_parser("download", help="Download public super-resolution datasets.")
+    download_parser.add_argument(
+        "--dataset",
+        nargs="+",
+        required=True,
+        choices=sorted(DATASET_URLS.keys()),
+        help="Dataset preset names to download.",
+    )
+    download_parser.add_argument("--output_root", type=str, default="data/raw", help="Archive output directory.")
+    download_parser.add_argument("--extract_root", type=str, default="data", help="Extraction directory.")
+
+    build_parser = subparsers.add_parser("build", help="Build LR-HR pairs from HR directories.")
+    build_parser.add_argument("--hr_dirs", nargs="+", required=True, help="One or more HR directories.")
+    build_parser.add_argument("--output_root", type=str, required=True, help="Output directory for pairs.")
+    build_parser.add_argument("--scales", nargs="+", type=int, default=[4], help="Super-resolution scales.")
+    build_parser.add_argument("--preset", type=str, default="tunnel", choices=["tunnel", "bicubic"], help="LR generation preset.")
+    build_parser.add_argument("--seed", type=int, default=3407, help="Random seed for deterministic pair generation.")
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    if args.command == "download":
+        output_root = ensure_dir(args.output_root)
+        extract_root = ensure_dir(args.extract_root)
+        for dataset_name in args.dataset:
+            archive_path = download_with_fallback(DATASET_URLS[dataset_name], output_root)
+            extract_archive(archive_path, extract_root)
+            normalize_dataset_dir(dataset_name, extract_root)
+            print(f"Downloaded and extracted {dataset_name} to {extract_root}")
+        return
+
+    if args.command == "build":
+        build_pairs(
+            hr_dirs=args.hr_dirs,
+            output_root=Path(args.output_root),
+            scales=args.scales,
+            preset=args.preset,
+            seed=args.seed,
+        )
+        print(f"Built {args.preset} pairs at {args.output_root}")
+        return
+
+    raise ValueError(f"Unsupported command: {args.command}")
+
+
+if __name__ == "__main__":
+    main()
