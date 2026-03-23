@@ -72,7 +72,12 @@ ln -sfn "$DATA_DIR" "$WORKTREE/data"
 mkdir -p "$WORKTREE/outputs"
 
 if [[ -n "$KILL_PATTERN" ]]; then
-  pkill -f "$KILL_PATTERN" 2>/dev/null || true
+  while IFS= read -r pid; do
+    [[ -z "$pid" ]] && continue
+    if [[ "$pid" != "$$" && "$pid" != "$PPID" ]]; then
+      kill "$pid" 2>/dev/null || true
+    fi
+  done < <(pgrep -f "$KILL_PATTERN" 2>/dev/null || true)
 fi
 
 if tmux has-session -t "$SESSION" 2>/dev/null; then
