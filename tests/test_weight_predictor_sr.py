@@ -13,6 +13,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from models import build_model
 from models.reconstruction import DifferentiableBicubicReconstructionLayer
+from losses import build_distillation_loss
 from utils import count_parameters, load_checkpoint, save_checkpoint
 from utils.training import apply_train_stage_config, configure_model_trainable_modules
 
@@ -55,6 +56,28 @@ class ReconstructionLayerTests(unittest.TestCase):
             blend_map=zero_gate,
         )
         torch.testing.assert_close(hybrid_output, fixed_output, atol=1e-6, rtol=1e-6)
+
+
+class DistillationLossTests(unittest.TestCase):
+    def test_distillation_loss_is_zero_when_student_matches_teacher(self) -> None:
+        distill = build_distillation_loss(
+            {
+                "enabled": True,
+                "image_weight": 0.25,
+                "luma_weight": 0.15,
+                "edge_weight": 0.08,
+                "weight_weight": 0.06,
+                "adaptive_weight_weight": 0.03,
+            }
+        )
+        self.assertIsNotNone(distill)
+        prediction = torch.rand(1, 3, 16, 16)
+        details = {
+            "weights": torch.rand(1, 16, 4, 8, 8),
+            "adaptive_weights": torch.rand(1, 16, 4, 8, 8),
+        }
+        loss_dict = distill(prediction, prediction, details, details)
+        torch.testing.assert_close(loss_dict["loss"], torch.tensor(0.0), atol=1e-7, rtol=1e-7)
 
 
 class WeightPredictorModelTests(unittest.TestCase):
@@ -220,6 +243,33 @@ class StageTrainingTests(unittest.TestCase):
         self.assertTrue(updated["train"]["resume_reset_epoch"])
         self.assertTrue(updated["train"]["resume_reset_best"])
         self.assertEqual(stage_cfg["trainable_modules"], ["sharpen_head"])
+
+    def test_distillation_stage_merges_teacher_settings(self) -> None:
+        config = {
+            "experiment_name": "demo",
+            "model": {"default_task_mode": "sr_only"},
+            "train": {
+                "stage_plan": {
+                    "distill": {
+                        "experiment_suffix": "stage_distill",
+                        "train": {
+                            "distillation": {
+                                "enabled": True,
+                                "teacher_checkpoint": "/tmp/teacher.pth",
+                                "image_weight": 0.2,
+                            }
+                        },
+                        "trainable_modules": ["head", "sr_head"],
+                    }
+                }
+            },
+        }
+        updated, stage_cfg = apply_train_stage_config(config, "distill")
+        self.assertIsNotNone(stage_cfg)
+        self.assertEqual(updated["experiment_name"], "demo_stage_distill")
+        self.assertTrue(updated["train"]["distillation"]["enabled"])
+        self.assertEqual(updated["train"]["distillation"]["teacher_checkpoint"], "/tmp/teacher.pth")
+        self.assertEqual(updated["train"]["distillation"]["image_weight"], 0.2)
 
     def test_configure_model_trainable_modules_freezes_non_stage_modules(self) -> None:
         model = build_model(

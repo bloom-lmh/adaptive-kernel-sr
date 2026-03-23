@@ -112,3 +112,74 @@ class CombinedLoss(nn.Module):
             "laplacian_loss": laplacian.detach(),
             "frequency_loss": frequency.detach(),
         }
+
+
+class DistillationLoss(nn.Module):
+    def __init__(
+        self,
+        image_weight: float = 0.0,
+        luma_weight: float = 0.0,
+        edge_weight: float = 0.0,
+        weight_weight: float = 0.0,
+        adaptive_weight_weight: float = 0.0,
+    ) -> None:
+        super().__init__()
+        self.image_weight = image_weight
+        self.luma_weight = luma_weight
+        self.edge_weight = edge_weight
+        self.weight_weight = weight_weight
+        self.adaptive_weight_weight = adaptive_weight_weight
+        self.edge_loss = EdgeLoss()
+
+    def forward(
+        self,
+        student_prediction: torch.Tensor,
+        teacher_prediction: torch.Tensor,
+        student_details: dict[str, torch.Tensor] | None = None,
+        teacher_details: dict[str, torch.Tensor] | None = None,
+    ) -> dict[str, torch.Tensor]:
+        zero = student_prediction.new_tensor(0.0)
+        image = F.l1_loss(student_prediction, teacher_prediction) if self.image_weight > 0 else zero
+        luma = (
+            F.l1_loss(rgb_to_luma(student_prediction), rgb_to_luma(teacher_prediction))
+            if self.luma_weight > 0
+            else zero
+        )
+        edge = self.edge_loss(student_prediction, teacher_prediction) if self.edge_weight > 0 else zero
+
+        weights = zero
+        adaptive = zero
+        if student_details is not None and teacher_details is not None:
+            student_weights = student_details.get("weights")
+            teacher_weights = teacher_details.get("weights")
+            if (
+                self.weight_weight > 0
+                and isinstance(student_weights, torch.Tensor)
+                and isinstance(teacher_weights, torch.Tensor)
+            ):
+                weights = F.l1_loss(student_weights, teacher_weights)
+
+            student_adaptive = student_details.get("adaptive_weights")
+            teacher_adaptive = teacher_details.get("adaptive_weights")
+            if (
+                self.adaptive_weight_weight > 0
+                and isinstance(student_adaptive, torch.Tensor)
+                and isinstance(teacher_adaptive, torch.Tensor)
+            ):
+                adaptive = F.l1_loss(student_adaptive, teacher_adaptive)
+
+        total = (
+            self.image_weight * image
+            + self.luma_weight * luma
+            + self.edge_weight * edge
+            + self.weight_weight * weights
+            + self.adaptive_weight_weight * adaptive
+        )
+        return {
+            "loss": total,
+            "image_loss": image.detach(),
+            "luma_loss": luma.detach(),
+            "edge_loss": edge.detach(),
+            "weight_loss": weights.detach(),
+            "adaptive_weight_loss": adaptive.detach(),
+        }

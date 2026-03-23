@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from losses.image_losses import CombinedLoss
+from losses.image_losses import CombinedLoss, DistillationLoss
 
 
 def build_loss(config: dict) -> CombinedLoss:
@@ -14,4 +14,16 @@ def build_loss(config: dict) -> CombinedLoss:
     )
 
 
-__all__ = ["CombinedLoss", "build_loss"]
+def build_distillation_loss(config: dict | None) -> DistillationLoss | None:
+    if not config or not config.get("enabled", False):
+        return None
+    return DistillationLoss(
+        image_weight=config.get("image_weight", 0.0),
+        luma_weight=config.get("luma_weight", 0.0),
+        edge_weight=config.get("edge_weight", 0.0),
+        weight_weight=config.get("weight_weight", 0.0),
+        adaptive_weight_weight=config.get("adaptive_weight_weight", 0.0),
+    )
+
+
+__all__ = ["CombinedLoss", "DistillationLoss", "build_loss", "build_distillation_loss"]
