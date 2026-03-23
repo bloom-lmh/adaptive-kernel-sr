@@ -29,6 +29,51 @@ def _random_crop(image: np.ndarray, crop_size: int, rng: random.Random) -> np.nd
     return image[top : top + crop_size, left : left + crop_size, :]
 
 
+def _crop_with_coordinates(image: np.ndarray, crop_size: int, top: int, left: int) -> np.ndarray:
+    return image[top : top + crop_size, left : left + crop_size, :]
+
+
+def _estimate_patch_difficulty(image: np.ndarray) -> float:
+    if image.ndim == 3 and image.shape[2] == 3:
+        luma = cv2.cvtColor((image * 255.0).astype(np.uint8), cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
+    else:
+        luma = image.astype(np.float32)
+    grad_x = cv2.Sobel(luma, cv2.CV_32F, 1, 0, ksize=3)
+    grad_y = cv2.Sobel(luma, cv2.CV_32F, 0, 1, ksize=3)
+    laplacian = cv2.Laplacian(luma, cv2.CV_32F, ksize=3)
+    gradient_energy = np.mean(np.sqrt(grad_x * grad_x + grad_y * grad_y))
+    laplacian_energy = np.mean(np.abs(laplacian))
+    local_contrast = float(luma.std())
+    return float(gradient_energy + 0.5 * laplacian_energy + 0.25 * local_contrast)
+
+
+def _hard_mining_crop(image: np.ndarray, crop_size: int, rng: random.Random, hard_mining_cfg: dict | None) -> np.ndarray:
+    if not hard_mining_cfg or not hard_mining_cfg.get("enabled", False):
+        return _random_crop(image, crop_size, rng)
+
+    image = _reflect_pad(image, crop_size)
+    height, width = image.shape[:2]
+    candidate_patches = max(2, int(hard_mining_cfg.get("candidate_patches", 6)))
+    random_ratio = float(hard_mining_cfg.get("random_ratio", 0.15))
+    if rng.random() < random_ratio:
+        return _random_crop(image, crop_size, rng)
+
+    best_patch: np.ndarray | None = None
+    best_score = -float("inf")
+    for _ in range(candidate_patches):
+        top = rng.randint(0, height - crop_size)
+        left = rng.randint(0, width - crop_size)
+        patch = _crop_with_coordinates(image, crop_size, top, left)
+        score = _estimate_patch_difficulty(patch)
+        if score > best_score:
+            best_score = score
+            best_patch = patch
+
+    if best_patch is None:
+        return _random_crop(image, crop_size, rng)
+    return best_patch.copy()
+
+
 def _augment(image: np.ndarray, rng: random.Random) -> np.ndarray:
     if rng.random() < 0.5:
         image = np.flip(image, axis=1)
@@ -50,6 +95,7 @@ class OnTheFlyTunnelDataset(Dataset):
         augment: bool = True,
         degradation_preset: str = "tunnel",
         degradation_cfg: dict | None = None,
+        hard_mining_cfg: dict | None = None,
     ) -> None:
         self.files = list_image_files(hr_dirs)
         if not self.files:
@@ -60,6 +106,7 @@ class OnTheFlyTunnelDataset(Dataset):
         self.augment = augment
         self.degradation_preset = degradation_preset
         self.degradation_cfg = degradation_cfg or {}
+        self.hard_mining_cfg = hard_mining_cfg or {}
 
     def __len__(self) -> int:
         return len(self.files) * self.repeat
@@ -70,7 +117,7 @@ class OnTheFlyTunnelDataset(Dataset):
         hr_image = mod_crop(hr_image, self.scale)
 
         rng = random.Random()
-        hr_patch = _random_crop(hr_image, self.patch_size, rng)
+        hr_patch = _hard_mining_crop(hr_image, self.patch_size, rng, self.hard_mining_cfg)
         if self.augment:
             hr_patch = _augment(hr_patch, rng)
 

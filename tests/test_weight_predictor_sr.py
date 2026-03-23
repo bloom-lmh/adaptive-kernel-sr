@@ -14,6 +14,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from models import build_model
 from models.reconstruction import DifferentiableBicubicReconstructionLayer
 from losses import build_distillation_loss
+from datasets.paired_image_dataset import _estimate_patch_difficulty
 from utils import count_parameters, load_checkpoint, save_checkpoint
 from utils.training import apply_train_stage_config, configure_model_trainable_modules
 
@@ -78,6 +79,15 @@ class DistillationLossTests(unittest.TestCase):
         }
         loss_dict = distill(prediction, prediction, details, details)
         torch.testing.assert_close(loss_dict["loss"], torch.tensor(0.0), atol=1e-7, rtol=1e-7)
+
+
+class HardMiningTests(unittest.TestCase):
+    def test_patch_difficulty_prefers_edges_over_flat_regions(self) -> None:
+        flat = torch.full((32, 32, 3), 0.5, dtype=torch.float32).numpy()
+        striped = flat.copy()
+        striped[:, ::2, :] = 1.0
+        striped[:, 1::2, :] = 0.0
+        self.assertGreater(_estimate_patch_difficulty(striped), _estimate_patch_difficulty(flat))
 
 
 class WeightPredictorModelTests(unittest.TestCase):
