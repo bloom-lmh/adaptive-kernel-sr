@@ -412,7 +412,7 @@ train:
         weight_decay: 0.00005
         batch_size: 10
         resume: outputs/tunnel_adaptive_sr_x4_stage_sr_bicubic_hq_joint/checkpoints/best.pth
-        resume_strict: true
+        resume_strict: false
         resume_optimizer: false
         resume_reset_epoch: true
         resume_reset_best: true
