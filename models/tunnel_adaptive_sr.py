@@ -4,7 +4,9 @@ import torch
 import torch.nn as nn
 
 from models.blocks import (
+    BasisResidualWeightHead,
     ComplexityRouter,
+    FeatureDistillationBlock,
     ResidualFeatureBlock,
     StatisticalEnvironmentEncoder,
     TaskResidualWeightHead,
@@ -53,6 +55,10 @@ class TunnelAdaptiveSRNet(nn.Module):
         denoise_strength: float = 0.35,
         env_strength: float = 0.25,
         residual_scale: float = 0.1,
+        backbone_type: str = "distillation",
+        distillation_rate: float = 0.5,
+        weight_head_type: str = "basis",
+        num_kernel_bases: int = 10,
     ) -> None:
         super().__init__()
         if in_channels != out_channels:
@@ -77,6 +83,9 @@ class TunnelAdaptiveSRNet(nn.Module):
             "denoise": denoise_strength,
             "env": env_strength,
         }
+        self.backbone_type = backbone_type
+        self.weight_head_type = weight_head_type
+        self.num_kernel_bases = num_kernel_bases
 
         self.use_weight_predictor = ablation_mode != "bicubic_only"
         self.use_env_adapter = ablation_mode in {"env_adapter", "hybrid_router"}
@@ -101,32 +110,33 @@ class TunnelAdaptiveSRNet(nn.Module):
 
         if self.use_weight_predictor:
             self.head = nn.Conv2d(in_channels, feat_channels, kernel_size=3, stride=1, padding=1)
-            self.body = nn.ModuleList([ResidualFeatureBlock(feat_channels) for _ in range(num_blocks)])
+            if backbone_type == "distillation":
+                self.body = nn.ModuleList(
+                    [FeatureDistillationBlock(feat_channels, distillation_rate=distillation_rate) for _ in range(num_blocks)]
+                )
+            elif backbone_type == "residual":
+                self.body = nn.ModuleList([ResidualFeatureBlock(feat_channels) for _ in range(num_blocks)])
+            else:
+                raise ValueError(f"Unsupported backbone type: {backbone_type}")
             self.body_tail = nn.Conv2d(feat_channels, feat_channels, kernel_size=3, stride=1, padding=1)
 
             cond_for_heads = cond_dim if self.use_env_adapter else None
-            self.sr_head = TaskResidualWeightHead(
-                feat_channels=feat_channels,
-                weight_channels=self.weight_channels,
-                residual_scale=residual_scale,
-                cond_dim=cond_for_heads,
-            )
+            head_cls = BasisResidualWeightHead if weight_head_type == "basis" else TaskResidualWeightHead
+            head_kwargs = {
+                "feat_channels": feat_channels,
+                "weight_channels": self.weight_channels,
+                "residual_scale": residual_scale,
+                "cond_dim": cond_for_heads,
+            }
+            if head_cls is BasisResidualWeightHead:
+                head_kwargs["num_bases"] = num_kernel_bases
+            self.sr_head = head_cls(**head_kwargs)
 
             if self.enable_sharpen_head:
-                self.sharpen_head = TaskResidualWeightHead(
-                    feat_channels=feat_channels,
-                    weight_channels=self.weight_channels,
-                    residual_scale=residual_scale,
-                    cond_dim=cond_for_heads,
-                )
+                self.sharpen_head = head_cls(**head_kwargs)
 
             if self.enable_denoise_head:
-                self.denoise_head = TaskResidualWeightHead(
-                    feat_channels=feat_channels,
-                    weight_channels=self.weight_channels,
-                    residual_scale=residual_scale,
-                    cond_dim=cond_for_heads,
-                )
+                self.denoise_head = head_cls(**head_kwargs)
 
         if self.use_env_adapter:
             self.environment_encoder = StatisticalEnvironmentEncoder(
@@ -335,7 +345,7 @@ class TunnelAdaptiveSRNet(nn.Module):
                 dtype=x.dtype,
             )
             learned_weights = fixed_weights + combined_residual
-            modulated_weight_logits = combined_residual.view(batch_size, self.weight_channels, x.size(-2), x.size(-1))
+            modulated_weight_logits = combined_residual.reshape(batch_size, self.weight_channels, x.size(-2), x.size(-1))
 
             if active_mode == "hybrid":
                 if self.router is None:
@@ -370,6 +380,8 @@ class TunnelAdaptiveSRNet(nn.Module):
             "use_hybrid_router": self.use_hybrid_router,
             "enable_sharpen_head": self.enable_sharpen_head,
             "enable_denoise_head": self.enable_denoise_head,
+            "backbone_type": self.backbone_type,
+            "weight_head_type": self.weight_head_type,
             "environment_stats": env_stats,
             "scene_scores": scene_scores,
             "environment_embedding": env_embedding,

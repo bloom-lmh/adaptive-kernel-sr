@@ -41,6 +41,10 @@ model:
   num_blocks: 8
   upscale: 2
   ablation_mode: hybrid_router
+  backbone_type: distillation
+  distillation_rate: 0.5
+  weight_head_type: basis
+  num_kernel_bases: 12
   cubic_a: -0.75
   padding_mode: reflect
   router_prior_mix: 0.55
@@ -70,6 +74,9 @@ train:
       experiment_suffix: stage_sr_bicubic
       model:
         ablation_mode: weight_predictor
+        backbone_type: distillation
+        weight_head_type: basis
+        num_kernel_bases: 12
         default_task_mode: sr_only
         sharpen_strength: 0.0
         denoise_strength: 0.0
@@ -104,7 +111,6 @@ train:
         - body
         - body_tail
         - sr_head
-        - environment_encoder
     sharpen:
       experiment_suffix: stage_sharpen
       model:

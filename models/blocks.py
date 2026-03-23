@@ -106,6 +106,55 @@ class ResidualFeatureBlock(nn.Module):
         return residual + 0.1 * out
 
 
+class FeatureDistillationBlock(nn.Module):
+    def __init__(self, channels: int, distillation_rate: float = 0.5) -> None:
+        super().__init__()
+        distilled_channels = max(8, int(channels * distillation_rate))
+        remaining_channels = channels - distilled_channels
+        if remaining_channels <= 0:
+            raise ValueError("distillation_rate is too large for the current channel count.")
+
+        self.distilled_channels = distilled_channels
+        self.remaining_channels = remaining_channels
+        self.activation = nn.GELU()
+
+        self.stage1 = nn.Conv2d(channels, channels, kernel_size=3, stride=1, padding=1)
+        self.stage2 = nn.Conv2d(remaining_channels, channels, kernel_size=3, stride=1, padding=1)
+        self.stage3 = nn.Conv2d(remaining_channels, channels, kernel_size=3, stride=1, padding=1)
+        self.stage4 = nn.Conv2d(remaining_channels, distilled_channels, kernel_size=3, stride=1, padding=1)
+
+        fusion_channels = distilled_channels * 4
+        self.fusion = nn.Sequential(
+            nn.Conv2d(fusion_channels, channels, kernel_size=1, stride=1, padding=0),
+            nn.GELU(),
+            SqueezeExcite(channels, reduction=8),
+        )
+
+    def _split(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        distilled, remaining = torch.split(
+            x,
+            [self.distilled_channels, self.remaining_channels],
+            dim=1,
+        )
+        return distilled, remaining
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        residual = x
+
+        stage1 = self.activation(self.stage1(x))
+        distilled1, remaining = self._split(stage1)
+
+        stage2 = self.activation(self.stage2(remaining))
+        distilled2, remaining = self._split(stage2)
+
+        stage3 = self.activation(self.stage3(remaining))
+        distilled3, remaining = self._split(stage3)
+
+        distilled4 = self.stage4(remaining)
+        fused = self.fusion(torch.cat([distilled1, distilled2, distilled3, distilled4], dim=1))
+        return residual + 0.2 * fused
+
+
 class StatisticalEnvironmentEncoder(nn.Module):
     def __init__(self, embedding_dim: int, hidden_dim: int | None = None) -> None:
         super().__init__()
@@ -162,6 +211,72 @@ class TaskResidualWeightHead(nn.Module):
         return raw_logits, residual
 
 
+class BasisResidualWeightHead(nn.Module):
+    def __init__(
+        self,
+        feat_channels: int,
+        weight_channels: int,
+        num_bases: int = 10,
+        residual_scale: float = 0.1,
+        cond_dim: int | None = None,
+    ) -> None:
+        super().__init__()
+        self.weight_channels = weight_channels
+        self.num_bases = num_bases
+        self.residual_scale = residual_scale
+
+        hidden_channels = max(feat_channels // 2, 24)
+        self.body = nn.Sequential(
+            nn.Conv2d(feat_channels, feat_channels, kernel_size=3, stride=1, padding=1),
+            nn.GELU(),
+            nn.Conv2d(feat_channels, hidden_channels, kernel_size=3, stride=1, padding=1),
+            nn.GELU(),
+        )
+        self.coeff_head = nn.Conv2d(hidden_channels, weight_channels // 16 * num_bases, kernel_size=1, stride=1, padding=0)
+        self.amplitude_head = nn.Sequential(
+            nn.Conv2d(hidden_channels, weight_channels // 16, kernel_size=1, stride=1, padding=0),
+            nn.Sigmoid(),
+        )
+        self.env_proj = nn.Linear(cond_dim, (weight_channels // 16) * num_bases * 2) if cond_dim is not None else None
+
+        self.basis_bank = nn.Parameter(torch.empty(num_bases, 16))
+        nn.init.normal_(self.basis_bank, mean=0.0, std=0.12)
+
+    def _normalized_basis(self, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+        basis = self.basis_bank.to(device=device, dtype=dtype)
+        basis = basis - basis.mean(dim=1, keepdim=True)
+        basis = basis / basis.abs().sum(dim=1, keepdim=True).clamp_min(1.0)
+        return basis
+
+    def forward(
+        self,
+        features: torch.Tensor,
+        env_embedding: torch.Tensor | None = None,
+        scale: int = 4,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        hidden = self.body(features)
+        coeff_logits = self.coeff_head(hidden)
+        amplitude = self.amplitude_head(hidden)
+
+        batch_size, _, height, width = coeff_logits.shape
+        coeff_logits = coeff_logits.view(batch_size, self.num_bases, scale * scale, height, width)
+
+        if self.env_proj is not None and env_embedding is not None:
+            gamma, beta = self.env_proj(env_embedding).chunk(2, dim=1)
+            gamma = 0.2 * torch.tanh(gamma).view(batch_size, self.num_bases, scale * scale, 1, 1)
+            beta = 0.05 * torch.tanh(beta).view(batch_size, self.num_bases, scale * scale, 1, 1)
+            coeff_logits = coeff_logits * (1.0 + gamma) + beta
+
+        coefficients = torch.tanh(coeff_logits)
+        basis = self._normalized_basis(features.device, features.dtype)
+        residual = torch.einsum("bqshw,qn->bnshw", coefficients, basis)
+        residual = residual / max(self.num_bases**0.5, 1.0)
+        residual = residual * amplitude.view(batch_size, 1, scale * scale, height, width)
+        residual = residual * self.residual_scale
+        residual = residual - residual.mean(dim=1, keepdim=True)
+        return coeff_logits.view(batch_size, self.num_bases * scale * scale, height, width), residual
+
+
 class ComplexityRouter(nn.Module):
     def __init__(
         self,
@@ -208,8 +323,10 @@ class ComplexityRouter(nn.Module):
 
 
 __all__ = [
+    "BasisResidualWeightHead",
     "ComplexityRouter",
     "DepthwiseSeparableConv",
+    "FeatureDistillationBlock",
     "ResidualFeatureBlock",
     "SqueezeExcite",
     "StatisticalEnvironmentEncoder",

@@ -34,6 +34,10 @@ def build_model(config: dict) -> TunnelAdaptiveSRNet:
         denoise_strength=config.get("denoise_strength", 0.35),
         env_strength=config.get("env_strength", 0.25),
         residual_scale=config.get("residual_scale", 0.1),
+        backbone_type=config.get("backbone_type", "distillation"),
+        distillation_rate=config.get("distillation_rate", 0.5),
+        weight_head_type=config.get("weight_head_type", "basis"),
+        num_kernel_bases=config.get("num_kernel_bases", 10),
     )
 
 

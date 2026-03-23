@@ -36,11 +36,15 @@ model:
   name: TunnelAdaptiveSRNet
   in_channels: 3
   out_channels: 3
-  feat_channels: 64
-  cond_dim: 40
-  num_blocks: 10
+  feat_channels: 56
+  cond_dim: 32
+  num_blocks: 9
   upscale: 4
   ablation_mode: hybrid_router
+  backbone_type: distillation
+  distillation_rate: 0.5
+  weight_head_type: basis
+  num_kernel_bases: 10
   cubic_a: -0.75
   padding_mode: reflect
   router_prior_mix: 0.55
@@ -70,6 +74,9 @@ train:
       experiment_suffix: stage_sr_bicubic
       model:
         ablation_mode: weight_predictor
+        backbone_type: distillation
+        weight_head_type: basis
+        num_kernel_bases: 10
         default_task_mode: sr_only
         sharpen_strength: 0.0
         denoise_strength: 0.0
@@ -100,7 +107,6 @@ train:
         - body
         - body_tail
         - sr_head
-        - environment_encoder
     sharpen:
       experiment_suffix: stage_sharpen
       model:
