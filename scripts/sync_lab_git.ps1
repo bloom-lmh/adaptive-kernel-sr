@@ -91,9 +91,9 @@ try {
 if [ ! -d "$RemoteBareRepo" ]; then
   git init --bare "$RemoteBareRepo" >/dev/null
 fi
-git --git-dir="$RemoteBareRepo" fetch "$RemoteStagingDir/$bundleName" "$Branch:refs/heads/$Branch" >/dev/null
-git --git-dir="$RemoteBareRepo" symbolic-ref HEAD "refs/heads/$Branch"
-git --git-dir="$RemoteBareRepo" rev-parse --short "$Branch"
+git --git-dir="$RemoteBareRepo" fetch "$RemoteStagingDir/$bundleName" "${Branch}:refs/heads/${Branch}" >/dev/null
+git --git-dir="$RemoteBareRepo" symbolic-ref HEAD "refs/heads/${Branch}"
+git --git-dir="$RemoteBareRepo" rev-parse --short "${Branch}"
 "@
     $remoteCommit = & $plink @sshArgs $ServerHost $remoteCommand
     if ($LASTEXITCODE -ne 0) {
