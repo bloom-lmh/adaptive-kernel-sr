@@ -76,7 +76,8 @@ try {
         $scpArgs += @("-pw", $Password)
     }
 
-    & $plink @sshArgs $ServerHost "mkdir -p $RemoteStagingDir && mkdir -p $(Split-Path -Parent $RemoteBareRepo -replace '\\','/')"
+    $remoteBareParent = ((Split-Path -Parent $RemoteBareRepo) -replace "\\", "/")
+    & $plink @sshArgs $ServerHost "mkdir -p $RemoteStagingDir && mkdir -p $remoteBareParent"
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to prepare remote directories."
     }
