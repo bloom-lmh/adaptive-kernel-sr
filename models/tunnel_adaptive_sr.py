@@ -59,6 +59,7 @@ class TunnelAdaptiveSRNet(nn.Module):
         distillation_rate: float = 0.5,
         weight_head_type: str = "basis",
         num_kernel_bases: int = 10,
+        detail_modulation_strength: float = 0.0,
     ) -> None:
         super().__init__()
         if in_channels != out_channels:
@@ -86,12 +87,13 @@ class TunnelAdaptiveSRNet(nn.Module):
         self.backbone_type = backbone_type
         self.weight_head_type = weight_head_type
         self.num_kernel_bases = num_kernel_bases
+        self.detail_modulation_strength = detail_modulation_strength
 
         self.use_weight_predictor = ablation_mode != "bicubic_only"
         self.use_env_adapter = ablation_mode in {"env_adapter", "hybrid_router"}
         self.use_hybrid_router = ablation_mode == "hybrid_router"
-        self.enable_sharpen_head = enable_sharpen_head and self.use_hybrid_router
-        self.enable_denoise_head = enable_denoise_head and self.use_hybrid_router
+        self.enable_sharpen_head = enable_sharpen_head and self.use_weight_predictor
+        self.enable_denoise_head = enable_denoise_head and self.use_weight_predictor
 
         self.reconstruction = DifferentiableBicubicReconstructionLayer(
             scale=upscale,
@@ -316,7 +318,8 @@ class TunnelAdaptiveSRNet(nn.Module):
 
             assert self.sr_head is not None
             raw_weight_logits, sr_residual = self.sr_head(features, env_embedding, scale=self.upscale)
-            combined_residual = task_coefficients[:, 0:1].view(batch_size, 1, 1, 1, 1) * sr_residual
+            sr_gain = 1.0 + self.detail_modulation_strength * detail_prior.unsqueeze(2)
+            combined_residual = task_coefficients[:, 0:1].view(batch_size, 1, 1, 1, 1) * sr_residual * sr_gain
 
             if self.sharpen_head is not None:
                 _, sharpen_residual = self.sharpen_head(features, env_embedding, scale=self.upscale)
@@ -382,6 +385,7 @@ class TunnelAdaptiveSRNet(nn.Module):
             "enable_denoise_head": self.enable_denoise_head,
             "backbone_type": self.backbone_type,
             "weight_head_type": self.weight_head_type,
+            "detail_modulation_strength": self.detail_modulation_strength,
             "environment_stats": env_stats,
             "scene_scores": scene_scores,
             "environment_embedding": env_embedding,

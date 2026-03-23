@@ -146,8 +146,11 @@ def train_one_epoch(
 
     loss_meter = AverageMeter()
     pixel_meter = AverageMeter()
+    luma_meter = AverageMeter()
     ssim_meter = AverageMeter()
     edge_meter = AverageMeter()
+    laplacian_meter = AverageMeter()
+    frequency_meter = AverageMeter()
 
     progress = tqdm(loader, desc=f"Train {epoch}", leave=False)
     for step, batch in enumerate(progress, start=1):
@@ -174,27 +177,36 @@ def train_one_epoch(
         batch_size = lr.size(0)
         loss_meter.update(loss.item(), batch_size)
         pixel_meter.update(loss_dict["pixel_loss"].item(), batch_size)
+        luma_meter.update(loss_dict.get("luma_loss", torch.tensor(0.0, device=lr.device)).item(), batch_size)
         ssim_meter.update(loss_dict["ssim_loss"].item(), batch_size)
         edge_meter.update(loss_dict["edge_loss"].item(), batch_size)
+        laplacian_meter.update(loss_dict.get("laplacian_loss", torch.tensor(0.0, device=lr.device)).item(), batch_size)
+        frequency_meter.update(loss_dict.get("frequency_loss", torch.tensor(0.0, device=lr.device)).item(), batch_size)
 
         progress.set_postfix(loss=f"{loss_meter.avg:.4f}", pixel=f"{pixel_meter.avg:.4f}")
         if step % log_interval == 0:
             logger.info(
-                "Epoch %d Step %d/%d - loss=%.4f pixel=%.4f ssim=%.4f edge=%.4f",
+                "Epoch %d Step %d/%d - loss=%.4f pixel=%.4f luma=%.4f ssim=%.4f edge=%.4f lap=%.4f freq=%.4f",
                 epoch,
                 step,
                 len(loader),
                 loss_meter.avg,
                 pixel_meter.avg,
+                luma_meter.avg,
                 ssim_meter.avg,
                 edge_meter.avg,
+                laplacian_meter.avg,
+                frequency_meter.avg,
             )
 
     return {
         "loss": loss_meter.avg,
         "pixel_loss": pixel_meter.avg,
+        "luma_loss": luma_meter.avg,
         "ssim_loss": ssim_meter.avg,
         "edge_loss": edge_meter.avg,
+        "laplacian_loss": laplacian_meter.avg,
+        "frequency_loss": frequency_meter.avg,
     }
 
 
@@ -296,8 +308,11 @@ def main() -> None:
             "lr",
             "train_loss",
             "train_pixel",
+            "train_luma",
             "train_ssim",
             "train_edge",
+            "train_laplacian",
+            "train_frequency",
             "val_psnr",
             "val_ssim",
             "val_lpips",
@@ -332,10 +347,32 @@ def main() -> None:
 
     resume_path = config["train"].get("resume", "")
     if resume_path:
-        checkpoint = load_checkpoint(model, resume_path, optimizer=optimizer, scaler=scaler, strict=True)
-        start_epoch = int(checkpoint.get("epoch", 0)) + 1
-        best_metric = float(checkpoint.get("best_metric", best_metric))
-        logger.info("Resumed from %s", resume_path)
+        resume_strict = bool(config["train"].get("resume_strict", True))
+        resume_optimizer = bool(config["train"].get("resume_optimizer", True))
+        resume_reset_epoch = bool(config["train"].get("resume_reset_epoch", False))
+        resume_reset_best = bool(config["train"].get("resume_reset_best", False))
+        checkpoint = load_checkpoint(
+            model,
+            resume_path,
+            optimizer=optimizer if resume_optimizer else None,
+            scaler=scaler if resume_optimizer else None,
+            strict=resume_strict,
+        )
+        if not resume_reset_epoch:
+            start_epoch = int(checkpoint.get("epoch", 0)) + 1
+        if not resume_reset_best:
+            best_metric = float(checkpoint.get("best_metric", best_metric))
+        logger.info(
+            "Resumed from %s (strict=%s, optimizer=%s, reset_epoch=%s, reset_best=%s)",
+            resume_path,
+            resume_strict,
+            resume_optimizer,
+            resume_reset_epoch,
+            resume_reset_best,
+        )
+        loaded_keys = checkpoint.get("loaded_keys", [])
+        skipped_keys = checkpoint.get("skipped_keys", [])
+        logger.info("Checkpoint load summary: loaded=%d skipped=%d", len(loaded_keys), len(skipped_keys))
 
     lpips_metric = None
     if config["eval"].get("compute_lpips_during_train", False):
@@ -367,8 +404,11 @@ def main() -> None:
 
         writer.add_scalar("train/loss", train_metrics["loss"], epoch)
         writer.add_scalar("train/pixel_loss", train_metrics["pixel_loss"], epoch)
+        writer.add_scalar("train/luma_loss", train_metrics["luma_loss"], epoch)
         writer.add_scalar("train/ssim_loss", train_metrics["ssim_loss"], epoch)
         writer.add_scalar("train/edge_loss", train_metrics["edge_loss"], epoch)
+        writer.add_scalar("train/laplacian_loss", train_metrics["laplacian_loss"], epoch)
+        writer.add_scalar("train/frequency_loss", train_metrics["frequency_loss"], epoch)
         writer.add_scalar("train/lr", optimizer.param_groups[0]["lr"], epoch)
 
         val_metrics = {"psnr": 0.0, "ssim": 0.0, "lpips": float("nan")}
@@ -427,8 +467,11 @@ def main() -> None:
                     "lr": optimizer.param_groups[0]["lr"],
                     "train_loss": train_metrics["loss"],
                     "train_pixel": train_metrics["pixel_loss"],
+                    "train_luma": train_metrics["luma_loss"],
                     "train_ssim": train_metrics["ssim_loss"],
                     "train_edge": train_metrics["edge_loss"],
+                    "train_laplacian": train_metrics["laplacian_loss"],
+                    "train_frequency": train_metrics["frequency_loss"],
                     "val_psnr": val_metrics["psnr"],
                     "val_ssim": val_metrics["ssim"],
                     "val_lpips": val_metrics["lpips"],
@@ -436,12 +479,15 @@ def main() -> None:
             )
         )
         logger.info(
-            "Epoch %d summary - loss=%.4f pixel=%.4f ssim=%.4f edge=%.4f val_psnr=%.4f",
+            "Epoch %d summary - loss=%.4f pixel=%.4f luma=%.4f ssim=%.4f edge=%.4f lap=%.4f freq=%.4f val_psnr=%.4f",
             epoch,
             train_metrics["loss"],
             train_metrics["pixel_loss"],
+            train_metrics["luma_loss"],
             train_metrics["ssim_loss"],
             train_metrics["edge_loss"],
+            train_metrics["laplacian_loss"],
+            train_metrics["frequency_loss"],
             val_metrics["psnr"],
         )
 

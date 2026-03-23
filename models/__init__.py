@@ -38,6 +38,7 @@ def build_model(config: dict) -> TunnelAdaptiveSRNet:
         distillation_rate=config.get("distillation_rate", 0.5),
         weight_head_type=config.get("weight_head_type", "basis"),
         num_kernel_bases=config.get("num_kernel_bases", 10),
+        detail_modulation_strength=config.get("detail_modulation_strength", 0.0),
     )
 
 

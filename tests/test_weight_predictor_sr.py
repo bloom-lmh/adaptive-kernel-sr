@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -12,7 +13,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from models import build_model
 from models.reconstruction import DifferentiableBicubicReconstructionLayer
-from utils import count_parameters
+from utils import count_parameters, load_checkpoint, save_checkpoint
 from utils.training import apply_train_stage_config, configure_model_trainable_modules
 
 
@@ -178,6 +179,44 @@ class StageTrainingTests(unittest.TestCase):
         self.assertEqual(updated["train"]["lr"], 1e-4)
         self.assertEqual(updated["train"]["active_stage"], "sharpen")
 
+    def test_sharpen_stage_can_resume_from_sr_weight_predictor_setup(self) -> None:
+        config = {
+            "experiment_name": "demo",
+            "model": {
+                "ablation_mode": "hybrid_router",
+                "default_task_mode": "auto",
+                "env_strength": 0.25,
+            },
+            "train": {
+                "stage_plan": {
+                    "sharpen": {
+                        "model": {
+                            "ablation_mode": "weight_predictor",
+                            "default_task_mode": "sr_sharpen",
+                            "env_strength": 0.0,
+                        },
+                        "train": {
+                            "resume_strict": False,
+                            "resume_optimizer": False,
+                            "resume_reset_epoch": True,
+                            "resume_reset_best": True,
+                        },
+                        "trainable_modules": ["sharpen_head"],
+                    }
+                }
+            },
+        }
+        updated, stage_cfg = apply_train_stage_config(config, "sharpen")
+        self.assertIsNotNone(stage_cfg)
+        self.assertEqual(updated["model"]["ablation_mode"], "weight_predictor")
+        self.assertEqual(updated["model"]["default_task_mode"], "sr_sharpen")
+        self.assertEqual(updated["model"]["env_strength"], 0.0)
+        self.assertFalse(updated["train"]["resume_strict"])
+        self.assertFalse(updated["train"]["resume_optimizer"])
+        self.assertTrue(updated["train"]["resume_reset_epoch"])
+        self.assertTrue(updated["train"]["resume_reset_best"])
+        self.assertEqual(stage_cfg["trainable_modules"], ["sharpen_head"])
+
     def test_configure_model_trainable_modules_freezes_non_stage_modules(self) -> None:
         model = build_model(
             {
@@ -196,6 +235,38 @@ class StageTrainingTests(unittest.TestCase):
         self.assertTrue(all(sharpen_params))
         sr_params = [parameter.requires_grad for parameter in model.sr_head.parameters()]
         self.assertTrue(not any(sr_params))
+
+    def test_partial_checkpoint_load_supports_x2_to_x4_transfer(self) -> None:
+        x2_model = build_model(
+            {
+                "name": "TunnelAdaptiveSRNet",
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 2,
+                "ablation_mode": "weight_predictor",
+                "weight_head_type": "basis",
+                "num_kernel_bases": 12,
+            }
+        )
+        x4_model = build_model(
+            {
+                "name": "TunnelAdaptiveSRNet",
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 4,
+                "ablation_mode": "weight_predictor",
+                "weight_head_type": "basis",
+                "num_kernel_bases": 12,
+            }
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            checkpoint_path = Path(temp_dir) / "x2_transfer.pth"
+            save_checkpoint({"model": x2_model.state_dict()}, checkpoint_path)
+            checkpoint = load_checkpoint(x4_model, checkpoint_path, strict=False)
+        self.assertGreater(len(checkpoint.get("loaded_keys", [])), 0)
+        self.assertGreater(len(checkpoint.get("skipped_keys", [])), 0)
 
 
 if __name__ == "__main__":

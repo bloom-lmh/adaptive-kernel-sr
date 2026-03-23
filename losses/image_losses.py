@@ -7,6 +7,13 @@ import torch.nn.functional as F
 from utils.metrics import ssim_tensor
 
 
+def rgb_to_luma(x: torch.Tensor) -> torch.Tensor:
+    if x.size(1) == 1:
+        return x
+    weights = x.new_tensor([0.299, 0.587, 0.114]).view(1, 3, 1, 1)
+    return (x[:, :3] * weights).sum(dim=1, keepdim=True)
+
+
 class EdgeLoss(nn.Module):
     def __init__(self) -> None:
         super().__init__()
@@ -33,24 +40,75 @@ class SSIMLoss(nn.Module):
         return 1.0 - ssim_tensor(prediction, target).mean()
 
 
+class LaplacianLoss(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        kernel = torch.tensor([[0.0, 1.0, 0.0], [1.0, -4.0, 1.0], [0.0, 1.0, 0.0]], dtype=torch.float32)
+        self.register_buffer("kernel", kernel.view(1, 1, 3, 3))
+
+    def forward(self, prediction: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        pred_luma = rgb_to_luma(prediction)
+        target_luma = rgb_to_luma(target)
+        pred_response = F.conv2d(pred_luma, self.kernel, padding=1)
+        target_response = F.conv2d(target_luma, self.kernel, padding=1)
+        return F.l1_loss(pred_response, target_response)
+
+
+class FrequencyLoss(nn.Module):
+    def forward(self, prediction: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        pred_luma = rgb_to_luma(prediction)
+        target_luma = rgb_to_luma(target)
+        pred_fft = torch.fft.rfft2(pred_luma, norm="ortho")
+        target_fft = torch.fft.rfft2(target_luma, norm="ortho")
+        pred_mag = torch.log1p(pred_fft.abs())
+        target_mag = torch.log1p(target_fft.abs())
+        return F.l1_loss(pred_mag, target_mag)
+
+
 class CombinedLoss(nn.Module):
-    def __init__(self, pixel_weight: float = 1.0, ssim_weight: float = 0.1, edge_weight: float = 0.05) -> None:
+    def __init__(
+        self,
+        pixel_weight: float = 1.0,
+        luma_weight: float = 0.0,
+        ssim_weight: float = 0.1,
+        edge_weight: float = 0.05,
+        laplacian_weight: float = 0.0,
+        frequency_weight: float = 0.0,
+    ) -> None:
         super().__init__()
         self.pixel_weight = pixel_weight
+        self.luma_weight = luma_weight
         self.ssim_weight = ssim_weight
         self.edge_weight = edge_weight
+        self.laplacian_weight = laplacian_weight
+        self.frequency_weight = frequency_weight
         self.edge_loss = EdgeLoss()
         self.ssim_loss = SSIMLoss()
+        self.laplacian_loss = LaplacianLoss()
+        self.frequency_loss = FrequencyLoss()
 
     def forward(self, prediction: torch.Tensor, target: torch.Tensor) -> dict[str, torch.Tensor]:
         prediction = prediction.clamp(0.0, 1.0)
         pixel = F.l1_loss(prediction, target)
+        luma = F.l1_loss(rgb_to_luma(prediction), rgb_to_luma(target))
         ssim = self.ssim_loss(prediction, target)
         edge = self.edge_loss(prediction, target)
-        total = self.pixel_weight * pixel + self.ssim_weight * ssim + self.edge_weight * edge
+        laplacian = self.laplacian_loss(prediction, target)
+        frequency = self.frequency_loss(prediction, target)
+        total = (
+            self.pixel_weight * pixel
+            + self.luma_weight * luma
+            + self.ssim_weight * ssim
+            + self.edge_weight * edge
+            + self.laplacian_weight * laplacian
+            + self.frequency_weight * frequency
+        )
         return {
             "loss": total,
             "pixel_loss": pixel.detach(),
+            "luma_loss": luma.detach(),
             "ssim_loss": ssim.detach(),
             "edge_loss": edge.detach(),
+            "laplacian_loss": laplacian.detach(),
+            "frequency_loss": frequency.detach(),
         }

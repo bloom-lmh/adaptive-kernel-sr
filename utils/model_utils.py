@@ -25,7 +25,25 @@ def load_checkpoint(
 ) -> dict[str, Any]:
     checkpoint = torch.load(checkpoint_path, map_location="cpu")
     model_state = checkpoint["model"] if "model" in checkpoint else checkpoint
-    model.load_state_dict(model_state, strict=strict)
+    if strict:
+        model.load_state_dict(model_state, strict=True)
+        checkpoint["loaded_keys"] = list(model_state.keys())
+        checkpoint["skipped_keys"] = []
+    else:
+        current_state = model.state_dict()
+        filtered_state: dict[str, Any] = {}
+        skipped_keys: list[str] = []
+        for key, value in model_state.items():
+            if key not in current_state:
+                skipped_keys.append(key)
+                continue
+            if current_state[key].shape != value.shape:
+                skipped_keys.append(key)
+                continue
+            filtered_state[key] = value
+        incompatible = model.load_state_dict(filtered_state, strict=False)
+        checkpoint["loaded_keys"] = list(filtered_state.keys())
+        checkpoint["skipped_keys"] = skipped_keys + list(getattr(incompatible, "missing_keys", []))
     if optimizer is not None and "optimizer" in checkpoint:
         optimizer.load_state_dict(checkpoint["optimizer"])
     if scaler is not None and "scaler" in checkpoint:
