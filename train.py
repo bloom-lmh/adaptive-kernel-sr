@@ -189,6 +189,7 @@ def train_one_epoch(
     log_interval = int(config["train"].get("log_interval", 50))
     skipped_updates_logged = False
     non_finite_warnings = 0
+    non_finite_grad_warnings = 0
 
     loss_meter = AverageMeter()
     pixel_meter = AverageMeter()
@@ -250,8 +251,22 @@ def train_one_epoch(
 
         if loss.requires_grad:
             scaler.scale(loss).backward()
+            scaler.unscale_(optimizer)
+            grads_are_finite = True
+            for parameter in model.parameters():
+                if parameter.grad is None:
+                    continue
+                if not torch.isfinite(parameter.grad).all():
+                    grads_are_finite = False
+                    break
+            if not grads_are_finite:
+                if non_finite_grad_warnings < 5:
+                    logger.warning("Skipping optimizer step because gradients are non-finite at epoch %d step %d", epoch, step)
+                non_finite_grad_warnings += 1
+                optimizer.zero_grad(set_to_none=True)
+                scaler.update()
+                continue
             if grad_clip > 0:
-                scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
             scaler.step(optimizer)
             scaler.update()
