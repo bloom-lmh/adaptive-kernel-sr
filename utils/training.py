@@ -3,6 +3,8 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+import torch
+
 
 def deep_update(target: dict[str, Any], source: dict[str, Any]) -> dict[str, Any]:
     for key, value in source.items():
@@ -77,9 +79,38 @@ def summarize_trainable_parameters(model) -> tuple[int, int]:
     return trainable, total
 
 
+class ModelEMA:
+    def __init__(self, model, decay: float = 0.999) -> None:
+        self.decay = float(decay)
+        self.ema = deepcopy(model).eval()
+        for parameter in self.ema.parameters():
+            parameter.requires_grad = False
+
+    def update(self, model) -> None:
+        with torch.no_grad():
+            model_state = model.state_dict()
+            ema_state = self.ema.state_dict()
+            for key, ema_value in ema_state.items():
+                model_value = model_state[key].detach()
+                if torch.is_floating_point(ema_value):
+                    ema_value.mul_(self.decay).add_(model_value, alpha=1.0 - self.decay)
+                else:
+                    ema_value.copy_(model_value)
+
+    def copy_from(self, model) -> None:
+        self.ema.load_state_dict(model.state_dict(), strict=True)
+
+    def state_dict(self) -> dict[str, Any]:
+        return self.ema.state_dict()
+
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        self.ema.load_state_dict(state_dict, strict=True)
+
+
 __all__ = [
     "apply_train_stage_config",
     "configure_model_trainable_modules",
     "deep_update",
+    "ModelEMA",
     "summarize_trainable_parameters",
 ]

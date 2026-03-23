@@ -19,6 +19,7 @@ from utils import (
     AverageMeter,
     CSVLogger,
     LPIPSMetric,
+    ModelEMA,
     apply_train_stage_config,
     count_parameters,
     configure_model_trainable_modules,
@@ -177,6 +178,7 @@ def train_one_epoch(
     distill_criterion: torch.nn.Module | None,
     distill_cfg: dict[str, Any] | None,
     optimizer: torch.optim.Optimizer,
+    ema_model: ModelEMA | None,
     scaler: torch.cuda.amp.GradScaler,
     device: torch.device,
     epoch: int,
@@ -270,6 +272,8 @@ def train_one_epoch(
                 torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
             scaler.step(optimizer)
             scaler.update()
+            if ema_model is not None:
+                ema_model.update(model)
         elif not skipped_updates_logged:
             logger.info("Current model mode produces a fixed baseline; optimizer updates are skipped for this epoch.")
             skipped_updates_logged = True
@@ -465,6 +469,8 @@ def main() -> None:
         scheduler = NoOpScheduler()
     criterion = build_loss(config["loss"]).to(device)
     teacher_model, distill_criterion, distill_cfg = build_teacher_bundle(config, device, logger)
+    ema_cfg = config["train"].get("ema", {})
+    ema_model = ModelEMA(model, decay=float(ema_cfg.get("decay", 0.999))) if ema_cfg.get("enabled", False) else None
     scaler = torch.cuda.amp.GradScaler(enabled=config["train"].get("amp", True) and device.type == "cuda")
 
     best_metric_name = config["eval"].get("best_metric", "psnr")
@@ -500,6 +506,17 @@ def main() -> None:
         loaded_keys = checkpoint.get("loaded_keys", [])
         skipped_keys = checkpoint.get("skipped_keys", [])
         logger.info("Checkpoint load summary: loaded=%d skipped=%d", len(loaded_keys), len(skipped_keys))
+        if ema_model is not None:
+            resume_ema = bool(config["train"].get("resume_ema", True))
+            checkpoint_ema = checkpoint.get("ema_model")
+            if resume_ema and checkpoint_ema is not None:
+                ema_model.load_state_dict(checkpoint_ema)
+                logger.info("Loaded EMA weights from checkpoint.")
+            else:
+                ema_model.copy_from(model)
+                logger.info("Initialized EMA weights from resumed model state.")
+    elif ema_model is not None:
+        ema_model.copy_from(model)
 
     lpips_metric = None
     if config["eval"].get("compute_lpips_during_train", False):
@@ -521,6 +538,7 @@ def main() -> None:
         logger.warning("Missing modules in stage plan: %s", ", ".join(missing_modules))
     logger.info("Trainable parameter ratio: %.3f M / %.3f M", trainable_count / 1e6, total_count / 1e6)
     logger.info("Distillation: %s", "enabled" if teacher_model is not None and distill_criterion is not None else "disabled")
+    logger.info("EMA: %s", f"enabled (decay={ema_model.decay:.6f})" if ema_model is not None else "disabled")
 
     total_epochs = int(config["train"]["epochs"])
     save_interval = int(config["train"].get("save_interval", 5))
@@ -535,6 +553,7 @@ def main() -> None:
             distill_criterion,
             distill_cfg,
             optimizer,
+            ema_model,
             scaler,
             device,
             epoch,
@@ -564,7 +583,8 @@ def main() -> None:
             if config["eval"].get("save_images", False):
                 epoch_save_dir = sample_dir / f"epoch_{epoch:03d}"
                 ensure_dir(epoch_save_dir)
-            val_metrics = validate(model, val_loader, device, config, save_dir=epoch_save_dir, lpips_metric=lpips_metric)
+            eval_model = ema_model.ema if ema_model is not None else model
+            val_metrics = validate(eval_model, val_loader, device, config, save_dir=epoch_save_dir, lpips_metric=lpips_metric)
             writer.add_scalar("val/psnr", val_metrics["psnr"], epoch)
             writer.add_scalar("val/ssim", val_metrics["ssim"], epoch)
             if val_metrics["lpips"] == val_metrics["lpips"]:
@@ -586,6 +606,7 @@ def main() -> None:
                         "model": model.state_dict(),
                         "optimizer": optimizer.state_dict(),
                         "scaler": scaler.state_dict(),
+                        "ema_model": ema_model.state_dict() if ema_model is not None else None,
                         "best_metric": best_metric,
                         "best_metric_name": best_metric_name,
                         "config": config,
@@ -600,6 +621,7 @@ def main() -> None:
                     "model": model.state_dict(),
                     "optimizer": optimizer.state_dict(),
                     "scaler": scaler.state_dict(),
+                    "ema_model": ema_model.state_dict() if ema_model is not None else None,
                     "best_metric": best_metric,
                     "best_metric_name": best_metric_name,
                     "config": config,

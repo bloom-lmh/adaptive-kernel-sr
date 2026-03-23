@@ -12,12 +12,13 @@ from .metrics import (
 )
 from .model_utils import count_parameters, export_onnx, export_torchscript, load_checkpoint, save_checkpoint
 from .seed import seed_everything
-from .training import apply_train_stage_config, configure_model_trainable_modules, summarize_trainable_parameters
+from .training import ModelEMA, apply_train_stage_config, configure_model_trainable_modules, summarize_trainable_parameters
 
 __all__ = [
     "AverageMeter",
     "CSVLogger",
     "LPIPSMetric",
+    "ModelEMA",
     "benchmark_latency",
     "calculate_psnr",
     "calculate_ssim",
