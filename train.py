@@ -188,6 +188,7 @@ def train_one_epoch(
     grad_clip = float(config["train"].get("grad_clip", 0.0))
     log_interval = int(config["train"].get("log_interval", 50))
     skipped_updates_logged = False
+    non_finite_warnings = 0
 
     loss_meter = AverageMeter()
     pixel_meter = AverageMeter()
@@ -239,6 +240,13 @@ def train_one_epoch(
                     teacher_details,
                 )
                 loss = loss + distill_loss_dict["loss"]
+
+        if not torch.isfinite(loss):
+            if non_finite_warnings < 5:
+                logger.warning("Skipping non-finite loss at epoch %d step %d", epoch, step)
+            non_finite_warnings += 1
+            optimizer.zero_grad(set_to_none=True)
+            continue
 
         if loss.requires_grad:
             scaler.scale(loss).backward()
