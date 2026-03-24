@@ -13,7 +13,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from models import build_model
 from models.reconstruction import DifferentiableBicubicReconstructionLayer
-from losses import build_distillation_loss
+from losses import build_distillation_loss, build_loss
 from datasets.paired_image_dataset import _estimate_patch_difficulty
 from utils import count_parameters, load_checkpoint, save_checkpoint
 from utils.tta import apply_x8_transform, forward_x8_self_ensemble, invert_x8_transform
@@ -80,6 +80,24 @@ class DistillationLossTests(unittest.TestCase):
         }
         loss_dict = distill(prediction, prediction, details, details)
         torch.testing.assert_close(loss_dict["loss"], torch.tensor(0.0), atol=1e-7, rtol=1e-7)
+
+    def test_combined_loss_supports_y_ssim_and_contrast_terms(self) -> None:
+        criterion = build_loss(
+            {
+                "pixel_weight": 1.0,
+                "luma_weight": 0.2,
+                "ssim_weight": 0.1,
+                "y_ssim_weight": 0.15,
+                "edge_weight": 0.05,
+                "contrast_weight": 0.08,
+            }
+        )
+        prediction = torch.rand(1, 3, 16, 16)
+        loss_dict = criterion(prediction, prediction)
+        self.assertIn("y_ssim_loss", loss_dict)
+        self.assertIn("contrast_loss", loss_dict)
+        torch.testing.assert_close(loss_dict["y_ssim_loss"], torch.tensor(0.0), atol=1e-6, rtol=1e-6)
+        torch.testing.assert_close(loss_dict["contrast_loss"], torch.tensor(0.0), atol=1e-6, rtol=1e-6)
 
 
 class HardMiningTests(unittest.TestCase):

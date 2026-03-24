@@ -14,6 +14,14 @@ def rgb_to_luma(x: torch.Tensor) -> torch.Tensor:
     return (x[:, :3] * weights).sum(dim=1, keepdim=True)
 
 
+def rgb_to_y_metric(x: torch.Tensor) -> torch.Tensor:
+    if x.size(1) != 3:
+        return x
+    weights = x.new_tensor([65.481, 128.553, 24.966]).view(1, 3, 1, 1) / 255.0
+    bias = x.new_tensor(16.0 / 255.0)
+    return (x[:, :3] * weights).sum(dim=1, keepdim=True) + bias
+
+
 class EdgeLoss(nn.Module):
     def __init__(self) -> None:
         super().__init__()
@@ -38,6 +46,11 @@ class EdgeLoss(nn.Module):
 class SSIMLoss(nn.Module):
     def forward(self, prediction: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         return 1.0 - ssim_tensor(prediction, target).mean()
+
+
+class YSSIMLoss(nn.Module):
+    def forward(self, prediction: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        return 1.0 - ssim_tensor(rgb_to_y_metric(prediction), rgb_to_y_metric(target)).mean()
 
 
 class LaplacianLoss(nn.Module):
@@ -65,13 +78,35 @@ class FrequencyLoss(nn.Module):
         return F.l1_loss(pred_mag, target_mag)
 
 
+class LocalContrastLoss(nn.Module):
+    def __init__(self, window_size: int = 5) -> None:
+        super().__init__()
+        self.window_size = int(window_size)
+        self.padding = self.window_size // 2
+
+    def forward(self, prediction: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        pred_y = rgb_to_y_metric(prediction)
+        target_y = rgb_to_y_metric(target)
+        pred_mean = F.avg_pool2d(pred_y, self.window_size, stride=1, padding=self.padding)
+        target_mean = F.avg_pool2d(target_y, self.window_size, stride=1, padding=self.padding)
+        pred_var = F.avg_pool2d(pred_y * pred_y, self.window_size, stride=1, padding=self.padding) - pred_mean.pow(2)
+        target_var = (
+            F.avg_pool2d(target_y * target_y, self.window_size, stride=1, padding=self.padding) - target_mean.pow(2)
+        )
+        pred_std = torch.sqrt(pred_var.clamp_min(1e-6))
+        target_std = torch.sqrt(target_var.clamp_min(1e-6))
+        return F.l1_loss(pred_std, target_std)
+
+
 class CombinedLoss(nn.Module):
     def __init__(
         self,
         pixel_weight: float = 1.0,
         luma_weight: float = 0.0,
         ssim_weight: float = 0.1,
+        y_ssim_weight: float = 0.0,
         edge_weight: float = 0.05,
+        contrast_weight: float = 0.0,
         laplacian_weight: float = 0.0,
         frequency_weight: float = 0.0,
     ) -> None:
@@ -79,11 +114,15 @@ class CombinedLoss(nn.Module):
         self.pixel_weight = pixel_weight
         self.luma_weight = luma_weight
         self.ssim_weight = ssim_weight
+        self.y_ssim_weight = y_ssim_weight
         self.edge_weight = edge_weight
+        self.contrast_weight = contrast_weight
         self.laplacian_weight = laplacian_weight
         self.frequency_weight = frequency_weight
         self.edge_loss = EdgeLoss()
         self.ssim_loss = SSIMLoss()
+        self.y_ssim_loss = YSSIMLoss()
+        self.local_contrast_loss = LocalContrastLoss()
         self.laplacian_loss = LaplacianLoss()
         self.frequency_loss = FrequencyLoss()
 
@@ -92,14 +131,18 @@ class CombinedLoss(nn.Module):
         pixel = F.l1_loss(prediction, target)
         luma = F.l1_loss(rgb_to_luma(prediction), rgb_to_luma(target))
         ssim = self.ssim_loss(prediction, target)
+        y_ssim = self.y_ssim_loss(prediction, target)
         edge = self.edge_loss(prediction, target)
+        contrast = self.local_contrast_loss(prediction, target)
         laplacian = self.laplacian_loss(prediction, target)
         frequency = self.frequency_loss(prediction, target)
         total = (
             self.pixel_weight * pixel
             + self.luma_weight * luma
             + self.ssim_weight * ssim
+            + self.y_ssim_weight * y_ssim
             + self.edge_weight * edge
+            + self.contrast_weight * contrast
             + self.laplacian_weight * laplacian
             + self.frequency_weight * frequency
         )
@@ -108,7 +151,9 @@ class CombinedLoss(nn.Module):
             "pixel_loss": pixel.detach(),
             "luma_loss": luma.detach(),
             "ssim_loss": ssim.detach(),
+            "y_ssim_loss": y_ssim.detach(),
             "edge_loss": edge.detach(),
+            "contrast_loss": contrast.detach(),
             "laplacian_loss": laplacian.detach(),
             "frequency_loss": frequency.detach(),
         }
