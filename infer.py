@@ -14,6 +14,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run inference with tunnel adaptive SR model.")
     parser.add_argument("--config", type=str, required=True, help="Path to YAML config.")
     parser.add_argument("--checkpoint", type=str, required=True, help="Checkpoint path.")
+    parser.add_argument("--use_checkpoint_config", action="store_true", help="Build the model from the checkpoint's saved config.")
     parser.add_argument("--input", type=str, required=True, help="Input image or directory.")
     parser.add_argument("--output_dir", type=str, default="outputs/infer", help="Directory to save SR images.")
     parser.add_argument("--tile", type=int, default=-1, help="Tile size. Use 0 for full-image inference.")
@@ -90,6 +91,12 @@ def tile_forward(
 def main() -> None:
     args = parse_args()
     config = load_config(args.config)
+    if args.use_checkpoint_config:
+        checkpoint = torch.load(args.checkpoint, map_location="cpu")
+        checkpoint_config = checkpoint.get("config")
+        if not isinstance(checkpoint_config, dict):
+            raise ValueError("Checkpoint does not contain a saved config.")
+        config = checkpoint_config
     if args.ablation_mode:
         config["model"]["ablation_mode"] = args.ablation_mode
     if args.task_mode:

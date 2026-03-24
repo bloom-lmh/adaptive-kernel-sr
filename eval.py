@@ -30,6 +30,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Evaluate tunnel adaptive image super-resolution model.")
     parser.add_argument("--config", type=str, required=True, help="Path to YAML config.")
     parser.add_argument("--checkpoint", type=str, required=True, help="Checkpoint path.")
+    parser.add_argument("--use_checkpoint_config", action="store_true", help="Build the model from the checkpoint's saved config.")
     parser.add_argument("--hr_dir", type=str, default="", help="Optional HR directory override.")
     parser.add_argument("--lr_dir", type=str, default="", help="Optional LR directory override.")
     parser.add_argument("--output_dir", type=str, default="outputs/eval", help="Directory to save evaluation results.")
@@ -66,6 +67,12 @@ def resolve_device(device_name: str) -> torch.device:
 def main() -> None:
     args = parse_args()
     config = load_config(args.config)
+    if args.use_checkpoint_config:
+        checkpoint = torch.load(args.checkpoint, map_location="cpu")
+        checkpoint_config = checkpoint.get("config")
+        if not isinstance(checkpoint_config, dict):
+            raise ValueError("Checkpoint does not contain a saved config.")
+        config = checkpoint_config
     if args.ablation_mode:
         config["model"]["ablation_mode"] = args.ablation_mode
     if args.task_mode:
