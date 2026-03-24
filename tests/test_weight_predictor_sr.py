@@ -257,6 +257,27 @@ class WeightPredictorModelTests(unittest.TestCase):
             self.assertEqual(output.shape, (1, 3, 16, 16))
             self.assertEqual(details["ablation_mode"], ablation_mode)
 
+    def test_basis_directional_head_forward(self) -> None:
+        model = build_model(
+            {
+                "name": "TunnelAdaptiveSRNet",
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 4,
+                "ablation_mode": "weight_predictor",
+                "weight_head_type": "basis_directional",
+                "num_kernel_bases": 8,
+                "directional_prior_strength": 0.6,
+                "default_task_mode": "sr_only",
+                "enable_sharpen_head": False,
+                "enable_denoise_head": False,
+            }
+        )
+        output, details = model(torch.rand(1, 3, 8, 8), return_details=True)
+        self.assertEqual(output.shape, (1, 3, 32, 32))
+        self.assertEqual(details["weights"].shape, (1, 16, 16, 8, 8))
+
     def test_progressive_model_supports_x4(self) -> None:
         model = build_model(
             {

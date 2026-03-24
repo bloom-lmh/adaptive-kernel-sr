@@ -5,6 +5,7 @@ import torch.nn as nn
 
 from models.blocks import (
     BasisResidualWeightHead,
+    BasisDirectionalWeightHead,
     ComplexityRouter,
     DirectionAwareSeparableWeightHead,
     FeatureDistillationBlock,
@@ -129,6 +130,8 @@ class TunnelAdaptiveSRNet(nn.Module):
             cond_for_heads = cond_dim if self.use_env_adapter else None
             if weight_head_type == "basis":
                 head_cls = BasisResidualWeightHead
+            elif weight_head_type == "basis_directional":
+                head_cls = BasisDirectionalWeightHead
             elif weight_head_type == "directional_separable":
                 head_cls = DirectionAwareSeparableWeightHead
             else:
@@ -141,6 +144,9 @@ class TunnelAdaptiveSRNet(nn.Module):
             }
             if head_cls is BasisResidualWeightHead:
                 head_kwargs["num_bases"] = num_kernel_bases
+            if head_cls is BasisDirectionalWeightHead:
+                head_kwargs["num_bases"] = num_kernel_bases
+                head_kwargs["directional_prior_strength"] = directional_prior_strength
             if head_cls is DirectionAwareSeparableWeightHead:
                 head_kwargs["num_bases"] = num_kernel_bases
                 head_kwargs["directional_prior_strength"] = directional_prior_strength
