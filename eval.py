@@ -31,6 +31,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--config", type=str, required=True, help="Path to YAML config.")
     parser.add_argument("--checkpoint", type=str, required=True, help="Checkpoint path.")
     parser.add_argument("--use_checkpoint_config", action="store_true", help="Build the model from the checkpoint's saved config.")
+    parser.add_argument("--prefer_ema", action="store_true", help="Prefer EMA weights when the checkpoint contains them.")
     parser.add_argument("--hr_dir", type=str, default="", help="Optional HR directory override.")
     parser.add_argument("--lr_dir", type=str, default="", help="Optional LR directory override.")
     parser.add_argument("--output_dir", type=str, default="outputs/eval", help="Directory to save evaluation results.")
@@ -103,7 +104,7 @@ def main() -> None:
     )
 
     model = build_model(config["model"]).to(device)
-    load_checkpoint(model, args.checkpoint, strict=True)
+    checkpoint_state = load_checkpoint(model, args.checkpoint, strict=True, prefer_ema=args.prefer_ema)
     model.eval()
 
     lpips_metric = LPIPSMetric(device)
@@ -187,6 +188,8 @@ def main() -> None:
             "latency_ms": latency_info["latency_ms"],
             "fps": latency_info["fps"],
             "checkpoint": str(args.checkpoint),
+            "loaded_from_ema": bool(checkpoint_state.get("loaded_from_ema", False)),
+            "prefer_ema": args.prefer_ema,
             "hr_dir": hr_dir,
             "lr_dir": lr_dir,
             "ablation_mode": config["model"].get("ablation_mode", "hybrid_router"),

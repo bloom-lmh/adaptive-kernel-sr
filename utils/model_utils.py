@@ -22,9 +22,14 @@ def load_checkpoint(
     optimizer: torch.optim.Optimizer | None = None,
     scaler: torch.cuda.amp.GradScaler | None = None,
     strict: bool = True,
+    prefer_ema: bool = False,
 ) -> dict[str, Any]:
     checkpoint = torch.load(checkpoint_path, map_location="cpu")
-    model_state = checkpoint["model"] if "model" in checkpoint else checkpoint
+    use_ema = bool(prefer_ema and isinstance(checkpoint, dict) and checkpoint.get("ema_model") is not None)
+    if use_ema:
+        model_state = checkpoint["ema_model"]
+    else:
+        model_state = checkpoint["model"] if "model" in checkpoint else checkpoint
     remap_fn = getattr(model, "remap_checkpoint_state_dict", None)
     if callable(remap_fn):
         model_state = remap_fn(model_state)
@@ -51,6 +56,7 @@ def load_checkpoint(
         optimizer.load_state_dict(checkpoint["optimizer"])
     if scaler is not None and "scaler" in checkpoint:
         scaler.load_state_dict(checkpoint["scaler"])
+    checkpoint["loaded_from_ema"] = use_ema
     return checkpoint
 
 

@@ -15,6 +15,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--config", type=str, required=True, help="Path to YAML config.")
     parser.add_argument("--checkpoint", type=str, required=True, help="Checkpoint path.")
     parser.add_argument("--use_checkpoint_config", action="store_true", help="Build the model from the checkpoint's saved config.")
+    parser.add_argument("--prefer_ema", action="store_true", help="Prefer EMA weights when the checkpoint contains them.")
     parser.add_argument("--input", type=str, required=True, help="Input image or directory.")
     parser.add_argument("--output_dir", type=str, default="outputs/infer", help="Directory to save SR images.")
     parser.add_argument("--tile", type=int, default=-1, help="Tile size. Use 0 for full-image inference.")
@@ -114,7 +115,7 @@ def main() -> None:
     output_dir = ensure_dir(args.output_dir)
 
     model = build_model(config["model"]).to(device)
-    load_checkpoint(model, args.checkpoint, strict=True)
+    load_checkpoint(model, args.checkpoint, strict=True, prefer_ema=args.prefer_ema)
     model.eval()
 
     input_path = Path(args.input)

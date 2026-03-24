@@ -109,6 +109,38 @@ class SelfEnsembleTests(unittest.TestCase):
         torch.testing.assert_close(ensembled, expected, atol=1e-6, rtol=1e-6)
 
 
+class CheckpointLoadingTests(unittest.TestCase):
+    def test_prefer_ema_loads_ema_weights_when_available(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            checkpoint_path = Path(temp_dir) / "ema_checkpoint.pth"
+            save_checkpoint(
+                {
+                    "model": {"weight": torch.tensor([[1.0]])},
+                    "ema_model": {"weight": torch.tensor([[2.0]])},
+                },
+                checkpoint_path,
+            )
+
+            model = torch.nn.Linear(1, 1, bias=False)
+            model.weight.data.fill_(0.0)
+            checkpoint = load_checkpoint(model, checkpoint_path, prefer_ema=True)
+
+            self.assertTrue(checkpoint["loaded_from_ema"])
+            torch.testing.assert_close(model.weight.data.view(-1), torch.tensor([2.0]))
+
+    def test_load_checkpoint_falls_back_to_model_weights_when_ema_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            checkpoint_path = Path(temp_dir) / "plain_checkpoint.pth"
+            save_checkpoint({"model": {"weight": torch.tensor([[3.0]])}}, checkpoint_path)
+
+            model = torch.nn.Linear(1, 1, bias=False)
+            model.weight.data.fill_(0.0)
+            checkpoint = load_checkpoint(model, checkpoint_path, prefer_ema=True)
+
+            self.assertFalse(checkpoint["loaded_from_ema"])
+            torch.testing.assert_close(model.weight.data.view(-1), torch.tensor([3.0]))
+
+
 class WeightPredictorModelTests(unittest.TestCase):
     @staticmethod
     def _build_model(scale: int, ablation_mode: str = "hybrid_router", task_mode: str = "auto") -> torch.nn.Module:
