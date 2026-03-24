@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections.abc import Callable
 from typing import Any
 
 import torch
@@ -137,13 +138,15 @@ def benchmark_latency(
     warmup: int = 10,
     runs: int = 30,
     use_amp: bool = False,
+    forward_fn: Callable[[torch.Tensor], torch.Tensor] | None = None,
 ) -> dict[str, float]:
     model.eval()
     amp_enabled = use_amp and device.type == "cuda"
+    inference_fn = forward_fn if forward_fn is not None else model
 
     for _ in range(max(0, warmup)):
         with torch.cuda.amp.autocast(enabled=amp_enabled):
-            _ = model(example_input)
+            _ = inference_fn(example_input)
         if device.type == "cuda":
             torch.cuda.synchronize(device)
 
@@ -151,7 +154,7 @@ def benchmark_latency(
     for _ in range(max(1, runs)):
         start = time.perf_counter()
         with torch.cuda.amp.autocast(enabled=amp_enabled):
-            _ = model(example_input)
+            _ = inference_fn(example_input)
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         timings.append((time.perf_counter() - start) * 1000.0)

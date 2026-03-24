@@ -6,7 +6,7 @@ from pathlib import Path
 import torch
 
 from models import build_model
-from utils import ensure_dir, load_checkpoint, load_config, save_image
+from utils import ensure_dir, forward_x8_self_ensemble, load_checkpoint, load_config, save_image
 from utils.image_utils import list_image_files, load_image, numpy_to_tensor
 
 
@@ -36,6 +36,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sharpen_strength", type=float, default=-1.0, help="Optional sharpening strength override.")
     parser.add_argument("--denoise_strength", type=float, default=-1.0, help="Optional denoising strength override.")
     parser.add_argument("--env_strength", type=float, default=-1.0, help="Optional environment adaptation strength override.")
+    parser.add_argument("--self_ensemble", action="store_true", help="Enable x8 self-ensemble during inference.")
     return parser.parse_args()
 
 
@@ -128,10 +129,21 @@ def main() -> None:
     for image_file in image_files:
         image = load_image(image_file)
         tensor = numpy_to_tensor(image).unsqueeze(0).to(device)
+        if tile and tile > 0:
+            model_forward = lambda batch: tile_forward(
+                model,
+                batch,
+                scale=scale,
+                tile=tile,
+                overlap=overlap,
+                forward_kwargs=forward_kwargs,
+            )
+        else:
+            model_forward = lambda batch: model(batch, **forward_kwargs)
         restored = (
-            tile_forward(model, tensor, scale=scale, tile=tile, overlap=overlap, forward_kwargs=forward_kwargs)
-            if tile and tile > 0
-            else model(tensor, **forward_kwargs)
+            forward_x8_self_ensemble(tensor, model_forward)
+            if args.self_ensemble
+            else model_forward(tensor)
         )
         save_path = output_dir / f"{image_file.stem}_x{scale}.png"
         save_image(restored, save_path)

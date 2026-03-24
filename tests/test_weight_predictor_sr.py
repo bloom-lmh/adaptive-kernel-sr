@@ -16,6 +16,7 @@ from models.reconstruction import DifferentiableBicubicReconstructionLayer
 from losses import build_distillation_loss
 from datasets.paired_image_dataset import _estimate_patch_difficulty
 from utils import count_parameters, load_checkpoint, save_checkpoint
+from utils.tta import apply_x8_transform, forward_x8_self_ensemble, invert_x8_transform
 from utils.training import apply_train_stage_config, configure_model_trainable_modules
 
 
@@ -88,6 +89,24 @@ class HardMiningTests(unittest.TestCase):
         striped[:, ::2, :] = 1.0
         striped[:, 1::2, :] = 0.0
         self.assertGreater(_estimate_patch_difficulty(striped), _estimate_patch_difficulty(flat))
+
+
+class SelfEnsembleTests(unittest.TestCase):
+    def test_x8_transform_round_trip_restores_tensor(self) -> None:
+        tensor = torch.arange(1 * 3 * 5 * 7, dtype=torch.float32).view(1, 3, 5, 7)
+        for op in range(8):
+            restored = invert_x8_transform(apply_x8_transform(tensor, op), op)
+            torch.testing.assert_close(restored, tensor)
+
+    def test_x8_self_ensemble_matches_transform_equivariant_forward(self) -> None:
+        tensor = torch.rand(1, 3, 6, 8)
+
+        def forward_fn(batch: torch.Tensor) -> torch.Tensor:
+            return batch * 1.5 + 0.25
+
+        ensembled = forward_x8_self_ensemble(tensor, forward_fn)
+        expected = forward_fn(tensor)
+        torch.testing.assert_close(ensembled, expected, atol=1e-6, rtol=1e-6)
 
 
 class WeightPredictorModelTests(unittest.TestCase):

@@ -12,6 +12,7 @@ from .metrics import (
 )
 from .model_utils import count_parameters, export_onnx, export_torchscript, load_checkpoint, save_checkpoint
 from .seed import seed_everything
+from .tta import apply_x8_transform, forward_x8_self_ensemble, invert_x8_transform
 from .training import ModelEMA, apply_train_stage_config, configure_model_trainable_modules, summarize_trainable_parameters
 
 __all__ = [
@@ -19,6 +20,7 @@ __all__ = [
     "CSVLogger",
     "LPIPSMetric",
     "ModelEMA",
+    "apply_x8_transform",
     "benchmark_latency",
     "calculate_psnr",
     "calculate_ssim",
@@ -32,6 +34,8 @@ __all__ = [
     "load_image",
     "numpy_to_tensor",
     "profile_flops",
+    "forward_x8_self_ensemble",
+    "invert_x8_transform",
     "sanitize_metric_dict",
     "save_checkpoint",
     "save_image",

@@ -16,6 +16,7 @@ from utils import (
     benchmark_latency,
     count_parameters,
     ensure_dir,
+    forward_x8_self_ensemble,
     load_checkpoint,
     load_config,
     profile_flops,
@@ -51,6 +52,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sharpen_strength", type=float, default=-1.0, help="Optional sharpening strength override.")
     parser.add_argument("--denoise_strength", type=float, default=-1.0, help="Optional denoising strength override.")
     parser.add_argument("--env_strength", type=float, default=-1.0, help="Optional environment adaptation strength override.")
+    parser.add_argument("--self_ensemble", action="store_true", help="Enable x8 self-ensemble during evaluation.")
     return parser.parse_args()
 
 
@@ -107,6 +109,7 @@ def main() -> None:
         "denoise_strength": config["model"].get("denoise_strength", None),
         "env_strength": config["model"].get("env_strength", None),
     }
+    model_forward = lambda image: model(image, **forward_kwargs)
 
     summary_csv = CSVLogger(
         output_dir / "per_image_metrics.csv",
@@ -120,7 +123,11 @@ def main() -> None:
     for batch in tqdm(loader, desc="Evaluate", leave=False):
         lr = batch["lr"].to(device, non_blocking=True)
         hr = batch["hr"].to(device, non_blocking=True)
-        prediction = model(lr, **forward_kwargs).clamp(0.0, 1.0)
+        prediction = (
+            forward_x8_self_ensemble(lr, model_forward)
+            if args.self_ensemble
+            else model_forward(lr)
+        ).clamp(0.0, 1.0)
 
         image_metrics = summarize_image_quality(
             prediction,
@@ -158,6 +165,7 @@ def main() -> None:
         warmup=int(config["eval"].get("latency_warmup", 10)),
         runs=int(config["eval"].get("latency_runs", 30)),
         use_amp=bool(config["eval"].get("latency_amp", False)),
+        forward_fn=(lambda image: forward_x8_self_ensemble(image, model_forward)) if args.self_ensemble else model_forward,
     )
 
     metrics = sanitize_metric_dict(
@@ -176,6 +184,7 @@ def main() -> None:
             "lr_dir": lr_dir,
             "ablation_mode": config["model"].get("ablation_mode", "hybrid_router"),
             "task_mode": config["model"].get("default_task_mode", "auto"),
+            "self_ensemble": args.self_ensemble,
             "lpips_available": lpips_metric.available,
             "lpips_unavailable_reason": lpips_metric.reason if not lpips_metric.available else None,
             "metric_space": metric_space,
