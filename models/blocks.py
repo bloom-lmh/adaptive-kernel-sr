@@ -357,6 +357,16 @@ class BasisDirectionalWeightHead(nn.Module):
         self.basis_bank = nn.Parameter(torch.empty(num_bases, 16))
         self.directional_bank = nn.Parameter(DirectionAwareSeparableWeightHead._build_directional_bank())
         nn.init.normal_(self.basis_bank, mean=0.0, std=0.12)
+        self.reset_directional_branch()
+
+    def reset_directional_branch(self) -> None:
+        nn.init.zeros_(self.dir_coeff_head.weight)
+        if self.dir_coeff_head.bias is not None:
+            nn.init.zeros_(self.dir_coeff_head.bias)
+        direction_mix_conv = self.direction_mix_head[0]
+        nn.init.zeros_(direction_mix_conv.weight)
+        if direction_mix_conv.bias is not None:
+            direction_mix_conv.bias.data.fill_(-6.0)
 
     def _normalize_2d_bank(self, bank: torch.Tensor) -> torch.Tensor:
         bank = bank - bank.mean(dim=1, keepdim=True)
@@ -422,7 +432,7 @@ class BasisDirectionalWeightHead(nn.Module):
 
         amplitude = amplitude.view(batch_size, 1, scale * scale, height, width)
         direction_mix = direction_mix.view(batch_size, 1, scale * scale, height, width)
-        adaptive_mix = (0.5 * direction_mix + 0.5 * detail_strength).clamp(0.0, 1.0)
+        adaptive_mix = (0.85 * direction_mix + 0.15 * detail_strength).clamp(0.0, 1.0)
         residual = (1.0 - adaptive_mix) * basis_residual + adaptive_mix * directional_residual
         residual = residual * amplitude
         residual = residual * self.residual_scale

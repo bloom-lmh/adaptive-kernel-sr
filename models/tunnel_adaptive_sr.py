@@ -175,6 +175,22 @@ class TunnelAdaptiveSRNet(nn.Module):
 
         self._initialize_weights()
 
+    def remap_checkpoint_state_dict(self, state_dict: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        if self.weight_head_type != "basis_directional":
+            return state_dict
+
+        remapped = dict(state_dict)
+        for prefix in ("sr_head", "sharpen_head", "denoise_head"):
+            legacy_weight = f"{prefix}.coeff_head.weight"
+            legacy_bias = f"{prefix}.coeff_head.bias"
+            basis_weight = f"{prefix}.basis_coeff_head.weight"
+            basis_bias = f"{prefix}.basis_coeff_head.bias"
+            if legacy_weight in remapped and basis_weight not in remapped:
+                remapped[basis_weight] = remapped[legacy_weight]
+            if legacy_bias in remapped and basis_bias not in remapped:
+                remapped[basis_bias] = remapped[legacy_bias]
+        return remapped
+
     def _initialize_weights(self) -> None:
         for module in self.modules():
             if isinstance(module, nn.Conv2d):
@@ -185,6 +201,9 @@ class TunnelAdaptiveSRNet(nn.Module):
                 nn.init.xavier_uniform_(module.weight)
                 if module.bias is not None:
                     nn.init.zeros_(module.bias)
+        for head in (self.sr_head, self.sharpen_head, self.denoise_head):
+            if isinstance(head, BasisDirectionalWeightHead):
+                head.reset_directional_branch()
 
     def set_ablation_mode(self, ablation_mode: str) -> None:
         if ablation_mode not in ABLATION_TO_RECONSTRUCTION:

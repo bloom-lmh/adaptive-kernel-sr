@@ -278,6 +278,45 @@ class WeightPredictorModelTests(unittest.TestCase):
         self.assertEqual(output.shape, (1, 3, 32, 32))
         self.assertEqual(details["weights"].shape, (1, 16, 16, 8, 8))
 
+    def test_basis_directional_model_can_remap_basis_checkpoint(self) -> None:
+        basis_model = build_model(
+            {
+                "name": "TunnelAdaptiveSRNet",
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 4,
+                "ablation_mode": "weight_predictor",
+                "weight_head_type": "basis",
+                "num_kernel_bases": 12,
+                "default_task_mode": "sr_only",
+                "enable_sharpen_head": False,
+                "enable_denoise_head": False,
+            }
+        )
+        directional_model = build_model(
+            {
+                "name": "TunnelAdaptiveSRNet",
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 4,
+                "ablation_mode": "weight_predictor",
+                "weight_head_type": "basis_directional",
+                "num_kernel_bases": 12,
+                "directional_prior_strength": 0.45,
+                "default_task_mode": "sr_only",
+                "enable_sharpen_head": False,
+                "enable_denoise_head": False,
+            }
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            checkpoint_path = Path(temp_dir) / "basis_to_directional.pth"
+            save_checkpoint({"model": basis_model.state_dict()}, checkpoint_path)
+            checkpoint = load_checkpoint(directional_model, checkpoint_path, strict=False)
+        self.assertIn("sr_head.basis_coeff_head.weight", checkpoint.get("loaded_keys", []))
+        self.assertIn("sr_head.basis_coeff_head.bias", checkpoint.get("loaded_keys", []))
+
     def test_progressive_model_supports_x4(self) -> None:
         model = build_model(
             {
