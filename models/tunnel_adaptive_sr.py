@@ -64,6 +64,8 @@ class TunnelAdaptiveSRNet(nn.Module):
         num_kernel_bases: int = 10,
         detail_modulation_strength: float = 0.0,
         directional_prior_strength: float = 0.55,
+        directional_fusion_mode: str = "blend",
+        directional_residual_strength: float = 0.35,
     ) -> None:
         super().__init__()
         if in_channels != out_channels:
@@ -93,6 +95,8 @@ class TunnelAdaptiveSRNet(nn.Module):
         self.num_kernel_bases = num_kernel_bases
         self.detail_modulation_strength = detail_modulation_strength
         self.directional_prior_strength = directional_prior_strength
+        self.directional_fusion_mode = directional_fusion_mode
+        self.directional_residual_strength = directional_residual_strength
 
         self.use_weight_predictor = ablation_mode != "bicubic_only"
         self.use_env_adapter = ablation_mode in {"env_adapter", "hybrid_router"}
@@ -147,6 +151,8 @@ class TunnelAdaptiveSRNet(nn.Module):
             if head_cls is BasisDirectionalWeightHead:
                 head_kwargs["num_bases"] = num_kernel_bases
                 head_kwargs["directional_prior_strength"] = directional_prior_strength
+                head_kwargs["directional_fusion_mode"] = directional_fusion_mode
+                head_kwargs["directional_residual_strength"] = directional_residual_strength
             if head_cls is DirectionAwareSeparableWeightHead:
                 head_kwargs["num_bases"] = num_kernel_bases
                 head_kwargs["directional_prior_strength"] = directional_prior_strength
@@ -444,6 +450,8 @@ class TunnelAdaptiveSRNet(nn.Module):
             "weight_head_type": self.weight_head_type,
             "detail_modulation_strength": self.detail_modulation_strength,
             "directional_prior_strength": self.directional_prior_strength,
+            "directional_fusion_mode": self.directional_fusion_mode,
+            "directional_residual_strength": self.directional_residual_strength,
             "environment_stats": env_stats,
             "scene_scores": scene_scores,
             "environment_embedding": env_embedding,

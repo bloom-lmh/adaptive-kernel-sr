@@ -59,6 +59,8 @@ model:
   env_strength: 0.25
   residual_scale: 0.1
   detail_modulation_strength: 0.0
+  directional_fusion_mode: blend
+  directional_residual_strength: 0.35
 
 train:
   epochs: 200
@@ -1242,6 +1244,130 @@ train:
         best_metric: ssim
         best_metric_mode: max
         save_images: false
+      trainable_modules:
+        - head
+        - body
+        - body_tail
+        - sr_head
+    sr_hq_teacher_basis_directional_residual_headwarm:
+      experiment_suffix: stage_sr_bicubic_hq_teacher_basis_directional_residual_headwarm
+      model:
+        ablation_mode: weight_predictor
+        backbone_type: distillation
+        weight_head_type: basis_directional
+        num_blocks: 12
+        num_kernel_bases: 12
+        directional_prior_strength: 0.60
+        directional_fusion_mode: residual
+        directional_residual_strength: 0.55
+        default_task_mode: sr_only
+        sharpen_strength: 0.0
+        denoise_strength: 0.0
+        env_strength: 0.0
+        residual_scale: 0.18
+        detail_modulation_strength: 0.16
+      data:
+        patch_size: 320
+        train_degradation_preset: bicubic
+        val_hr_dir: data/benchmark/DIV2KValid/HR
+        val_lr_dir: data/benchmark/DIV2KValid/LR_bicubic/X4
+        hard_mining:
+          enabled: true
+          candidate_patches: 4
+          random_ratio: 0.20
+        train_degradation:
+          low_light_prob: 0.0
+          noise_prob: 0.0
+          blur_prob: 0.0
+          jpeg_prob: 0.0
+          haze_prob: 0.0
+      train:
+        epochs: 6
+        lr: 0.0000015
+        amp: false
+        grad_clip: 0.08
+        weight_decay: 0.00005
+        batch_size: 6
+        resume: ""
+        resume_strict: true
+        resume_optimizer: false
+        resume_reset_epoch: true
+        resume_reset_best: true
+      loss:
+        pixel_weight: 1.0
+        luma_weight: 0.62
+        ssim_weight: 0.03
+        y_ssim_weight: 0.10
+        edge_weight: 0.02
+        contrast_weight: 0.05
+        laplacian_weight: 0.01
+        frequency_weight: 0.00
+      eval:
+        metric_space: y
+        best_metric: ssim
+        best_metric_mode: max
+      trainable_modules:
+        - sr_head
+    sr_hq_teacher_basis_directional_residual_joint:
+      experiment_suffix: stage_sr_bicubic_hq_teacher_basis_directional_residual_joint
+      model:
+        ablation_mode: weight_predictor
+        backbone_type: distillation
+        weight_head_type: basis_directional
+        num_blocks: 12
+        num_kernel_bases: 12
+        directional_prior_strength: 0.62
+        directional_fusion_mode: residual
+        directional_residual_strength: 0.60
+        default_task_mode: sr_only
+        sharpen_strength: 0.0
+        denoise_strength: 0.0
+        env_strength: 0.0
+        residual_scale: 0.18
+        detail_modulation_strength: 0.16
+      data:
+        patch_size: 320
+        train_degradation_preset: bicubic
+        val_hr_dir: data/benchmark/DIV2KValid/HR
+        val_lr_dir: data/benchmark/DIV2KValid/LR_bicubic/X4
+        hard_mining:
+          enabled: true
+          candidate_patches: 4
+          random_ratio: 0.18
+        train_degradation:
+          low_light_prob: 0.0
+          noise_prob: 0.0
+          blur_prob: 0.0
+          jpeg_prob: 0.0
+          haze_prob: 0.0
+      train:
+        epochs: 10
+        lr: 0.0000005
+        amp: false
+        grad_clip: 0.06
+        weight_decay: 0.00005
+        batch_size: 6
+        resume: ""
+        resume_strict: true
+        resume_optimizer: false
+        resume_reset_epoch: true
+        resume_reset_best: true
+        ema:
+          enabled: true
+          decay: 0.9994
+      loss:
+        pixel_weight: 1.0
+        luma_weight: 0.62
+        ssim_weight: 0.03
+        y_ssim_weight: 0.10
+        edge_weight: 0.02
+        contrast_weight: 0.05
+        laplacian_weight: 0.01
+        frequency_weight: 0.00
+      eval:
+        metric_space: y
+        best_metric: ssim
+        best_metric_mode: max
       trainable_modules:
         - head
         - body

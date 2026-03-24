@@ -42,6 +42,8 @@ def build_model(config: dict) -> TunnelAdaptiveSRNet | ProgressiveKernelSRNet:
         num_kernel_bases=config.get("num_kernel_bases", 10),
         detail_modulation_strength=config.get("detail_modulation_strength", 0.0),
         directional_prior_strength=config.get("directional_prior_strength", 0.55),
+        directional_fusion_mode=config.get("directional_fusion_mode", "blend"),
+        directional_residual_strength=config.get("directional_residual_strength", 0.35),
     )
 
 

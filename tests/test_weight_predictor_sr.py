@@ -12,6 +12,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from models import build_model
+from models.blocks import BasisDirectionalWeightHead
 from models.reconstruction import DifferentiableBicubicReconstructionLayer
 from losses import build_distillation_loss, build_loss
 from datasets.paired_image_dataset import _estimate_patch_difficulty
@@ -269,6 +270,8 @@ class WeightPredictorModelTests(unittest.TestCase):
                 "weight_head_type": "basis_directional",
                 "num_kernel_bases": 8,
                 "directional_prior_strength": 0.6,
+                "directional_fusion_mode": "residual",
+                "directional_residual_strength": 0.5,
                 "default_task_mode": "sr_only",
                 "enable_sharpen_head": False,
                 "enable_denoise_head": False,
@@ -277,6 +280,7 @@ class WeightPredictorModelTests(unittest.TestCase):
         output, details = model(torch.rand(1, 3, 8, 8), return_details=True)
         self.assertEqual(output.shape, (1, 3, 32, 32))
         self.assertEqual(details["weights"].shape, (1, 16, 16, 8, 8))
+        self.assertEqual(details["directional_fusion_mode"], "residual")
 
     def test_basis_directional_model_can_remap_basis_checkpoint(self) -> None:
         basis_model = build_model(
@@ -316,6 +320,45 @@ class WeightPredictorModelTests(unittest.TestCase):
             checkpoint = load_checkpoint(directional_model, checkpoint_path, strict=False)
         self.assertIn("sr_head.basis_coeff_head.weight", checkpoint.get("loaded_keys", []))
         self.assertIn("sr_head.basis_coeff_head.bias", checkpoint.get("loaded_keys", []))
+
+    def test_basis_directional_residual_fusion_changes_kernel_response(self) -> None:
+        torch.manual_seed(7)
+        blend_head = BasisDirectionalWeightHead(
+            feat_channels=12,
+            weight_channels=16 * 4,
+            num_bases=6,
+            residual_scale=0.1,
+            cond_dim=None,
+            directional_prior_strength=0.6,
+            directional_fusion_mode="blend",
+            directional_residual_strength=0.5,
+        )
+        residual_head = BasisDirectionalWeightHead(
+            feat_channels=12,
+            weight_channels=16 * 4,
+            num_bases=6,
+            residual_scale=0.1,
+            cond_dim=None,
+            directional_prior_strength=0.6,
+            directional_fusion_mode="residual",
+            directional_residual_strength=0.5,
+        )
+        residual_head.load_state_dict(blend_head.state_dict())
+
+        for head in (blend_head, residual_head):
+            head.dir_coeff_head.weight.data.zero_()
+            head.dir_coeff_head.bias.data.fill_(1.5)
+            head.direction_mix_head[0].weight.data.zero_()
+            head.direction_mix_head[0].bias.data.fill_(6.0)
+
+        features = torch.rand(1, 12, 6, 6)
+        guidance = torch.rand(1, 3, 6, 6)
+        _, blend_residual = blend_head(features, guidance=guidance, scale=2)
+        _, residual_residual = residual_head(features, guidance=guidance, scale=2)
+
+        self.assertEqual(blend_residual.shape, residual_residual.shape)
+        delta = (blend_residual - residual_residual).abs().sum().detach()
+        self.assertGreater(float(delta), 1e-5)
 
     def test_progressive_model_supports_x4(self) -> None:
         model = build_model(

@@ -310,12 +310,18 @@ class BasisDirectionalWeightHead(nn.Module):
         residual_scale: float = 0.1,
         cond_dim: int | None = None,
         directional_prior_strength: float = 0.55,
+        directional_fusion_mode: str = "blend",
+        directional_residual_strength: float = 0.35,
     ) -> None:
         super().__init__()
         self.weight_channels = weight_channels
         self.num_bases = num_bases
         self.residual_scale = residual_scale
         self.directional_prior_strength = directional_prior_strength
+        if directional_fusion_mode not in {"blend", "residual"}:
+            raise ValueError(f"Unsupported directional_fusion_mode: {directional_fusion_mode}")
+        self.directional_fusion_mode = directional_fusion_mode
+        self.directional_residual_strength = directional_residual_strength
         self.subpixel_channels = weight_channels // 16
         self.num_directional_bases = 4
 
@@ -433,7 +439,10 @@ class BasisDirectionalWeightHead(nn.Module):
         amplitude = amplitude.view(batch_size, 1, scale * scale, height, width)
         direction_mix = direction_mix.view(batch_size, 1, scale * scale, height, width)
         adaptive_mix = (0.85 * direction_mix + 0.15 * detail_strength).clamp(0.0, 1.0)
-        residual = (1.0 - adaptive_mix) * basis_residual + adaptive_mix * directional_residual
+        if self.directional_fusion_mode == "blend":
+            residual = (1.0 - adaptive_mix) * basis_residual + adaptive_mix * directional_residual
+        else:
+            residual = basis_residual + self.directional_residual_strength * adaptive_mix * directional_residual
         residual = residual * amplitude
         residual = residual * self.residual_scale
         residual = residual - residual.mean(dim=1, keepdim=True)

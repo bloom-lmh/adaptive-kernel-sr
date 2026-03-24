@@ -36,6 +36,8 @@ class ProgressiveKernelSRNet(nn.Module):
         num_kernel_bases: int = 12,
         detail_modulation_strength: float = 0.0,
         directional_prior_strength: float = 0.55,
+        directional_fusion_mode: str = "blend",
+        directional_residual_strength: float = 0.35,
     ) -> None:
         super().__init__()
         if upscale not in {2, 4}:
@@ -67,6 +69,8 @@ class ProgressiveKernelSRNet(nn.Module):
             num_kernel_bases=num_kernel_bases,
             detail_modulation_strength=detail_modulation_strength,
             directional_prior_strength=directional_prior_strength,
+            directional_fusion_mode=directional_fusion_mode,
+            directional_residual_strength=directional_residual_strength,
         )
 
     @property
