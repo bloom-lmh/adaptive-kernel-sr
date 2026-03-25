@@ -112,6 +112,8 @@ class HardMiningTests(unittest.TestCase):
     def test_canonical_pair_key_strips_scale_suffix(self) -> None:
         self.assertEqual(_canonical_pair_key("baboonx4", 4), "baboon")
         self.assertEqual(_canonical_pair_key("img001x2", 2), "img001")
+        self.assertEqual(_canonical_pair_key("comic_panel_x4", 4), "comic_panel")
+        self.assertEqual(_canonical_pair_key("AisazuNihaIrarenai_LRBI_x4", 4), "AisazuNihaIrarenai")
         self.assertEqual(_canonical_pair_key("urban_sample", 4), "urban_sample")
 
 

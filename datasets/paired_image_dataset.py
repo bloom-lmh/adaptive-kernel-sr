@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+import re
 from pathlib import Path
 
 import cv2
@@ -86,10 +87,14 @@ def _augment(image: np.ndarray, rng: random.Random) -> np.ndarray:
 
 
 def _canonical_pair_key(stem: str, scale: int) -> str:
-    suffix = f"x{scale}"
     lower_stem = stem.lower()
-    if lower_stem.endswith(suffix):
-        return stem[: -len(suffix)]
+    lrbi_pattern = re.compile(rf"_lrbi_x{scale}$", re.IGNORECASE)
+    generic_scale_pattern = re.compile(rf"(?:_)?x{scale}$", re.IGNORECASE)
+
+    if lrbi_pattern.search(lower_stem):
+        return lrbi_pattern.sub("", stem)
+    if generic_scale_pattern.search(lower_stem):
+        return generic_scale_pattern.sub("", stem)
     return stem
 
 
