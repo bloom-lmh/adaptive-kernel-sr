@@ -54,7 +54,7 @@ model:
   base_support_scale: 1.15
 
 train:
-  epochs: 100
+  epochs: 80
   batch_size: 6
   lr: 0.00008
   weight_decay: 0.00003
@@ -67,6 +67,135 @@ train:
   ema:
     enabled: true
     decay: 0.9995
+  stage_plan:
+    benchmark_headwarm:
+      experiment_suffix: stage_benchmark_headwarm
+      model:
+        ablation_mode: weight_predictor
+        default_task_mode: sr_only
+        enable_sharpen_head: false
+        enable_denoise_head: false
+        env_strength: 0.0
+      train:
+        epochs: 8
+        lr: 0.00008
+        weight_decay: 0.00003
+        grad_clip: 0.08
+        batch_size: 6
+        resume_strict: true
+        resume_optimizer: false
+        resume_reset_epoch: true
+        resume_reset_best: true
+      loss:
+        pixel_weight: 1.0
+        luma_weight: 0.45
+        ssim_weight: 0.05
+        y_ssim_weight: 0.11
+        edge_weight: 0.03
+        contrast_weight: 0.05
+        laplacian_weight: 0.01
+        frequency_weight: 0.00
+      eval:
+        metric_space: y
+        best_metric: psnr
+        best_metric_mode: max
+        save_images: false
+      trainable_modules:
+        - asrf_head
+    benchmark_joint:
+      experiment_suffix: stage_benchmark_joint
+      model:
+        ablation_mode: weight_predictor
+        default_task_mode: sr_only
+        enable_sharpen_head: false
+        enable_denoise_head: false
+        env_strength: 0.0
+      data:
+        patch_size: 320
+        train_repeat: 14
+        hard_mining:
+          enabled: true
+          candidate_patches: 10
+          random_ratio: 0.10
+      train:
+        epochs: 24
+        lr: 0.00003
+        weight_decay: 0.00003
+        grad_clip: 0.06
+        batch_size: 6
+        resume_strict: true
+        resume_optimizer: false
+        resume_reset_epoch: true
+        resume_reset_best: true
+        ema:
+          enabled: true
+          decay: 0.9995
+      loss:
+        pixel_weight: 1.0
+        luma_weight: 0.48
+        ssim_weight: 0.06
+        y_ssim_weight: 0.12
+        edge_weight: 0.03
+        contrast_weight: 0.05
+        laplacian_weight: 0.01
+        frequency_weight: 0.00
+      eval:
+        metric_space: y
+        best_metric: psnr
+        best_metric_mode: max
+        save_images: false
+      trainable_modules:
+        - head
+        - body
+        - body_tail
+        - asrf_head
+    benchmark_polish:
+      experiment_suffix: stage_benchmark_polish
+      model:
+        ablation_mode: weight_predictor
+        default_task_mode: sr_only
+        enable_sharpen_head: false
+        enable_denoise_head: false
+        env_strength: 0.0
+      data:
+        patch_size: 320
+        train_repeat: 16
+        hard_mining:
+          enabled: true
+          candidate_patches: 10
+          random_ratio: 0.05
+      train:
+        epochs: 12
+        lr: 0.000006
+        weight_decay: 0.00002
+        grad_clip: 0.05
+        batch_size: 6
+        resume_strict: true
+        resume_optimizer: false
+        resume_reset_epoch: true
+        resume_reset_best: true
+        ema:
+          enabled: true
+          decay: 0.9996
+      loss:
+        pixel_weight: 1.0
+        luma_weight: 0.50
+        ssim_weight: 0.06
+        y_ssim_weight: 0.12
+        edge_weight: 0.03
+        contrast_weight: 0.05
+        laplacian_weight: 0.01
+        frequency_weight: 0.00
+      eval:
+        metric_space: y
+        best_metric: psnr
+        best_metric_mode: max
+        save_images: false
+      trainable_modules:
+        - head
+        - body
+        - body_tail
+        - asrf_head
 
 loss:
   pixel_weight: 1.0
