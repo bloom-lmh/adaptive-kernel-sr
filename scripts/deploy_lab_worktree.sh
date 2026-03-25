@@ -4,6 +4,7 @@ set -euo pipefail
 BRANCH="main"
 BARE_REPO="/home/lmh/repos/adaptive-kernel-sr.git"
 WORKTREE="/home/lmh/adaptive-kernel-sr"
+SHARED_DATA_DIR="/home/lmh/bicubic/data"
 ALLOW_DIRTY=0
 
 while [[ $# -gt 0 ]]; do
@@ -75,6 +76,10 @@ else
   fi
   rm -rf "$WORKTREE"
   git clone --branch "$BRANCH" "$BARE_REPO" "$WORKTREE"
+fi
+
+if [[ ! -e "$WORKTREE/data" ]] && [[ -d "$SHARED_DATA_DIR" ]]; then
+  ln -s "$SHARED_DATA_DIR" "$WORKTREE/data"
 fi
 
 echo "Deployment complete."

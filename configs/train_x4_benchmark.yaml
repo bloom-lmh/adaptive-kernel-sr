@@ -85,7 +85,7 @@ train:
         weight_decay: 0.00003
         grad_clip: 0.08
         batch_size: 6
-        resume_strict: true
+        resume_strict: false
         resume_optimizer: false
         resume_reset_epoch: true
         resume_reset_best: true
