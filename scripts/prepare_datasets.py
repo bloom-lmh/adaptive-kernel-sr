@@ -36,6 +36,9 @@ DATASET_URLS = {
         "https://cv.snu.ac.kr/research/EDSR/Flickr2K.tar",
         "https://huggingface.co/datasets/goodfellowliu/Flickr2K/resolve/main/Flickr2K.zip",
     ],
+    "df2k_train": [
+        "https://drive.google.com/file/d/1TubDkirxl4qAWelfOnpwaSKoj3KLAIG4/view?usp=share_link",
+    ],
     "sr_benchmark": [
         "https://drive.google.com/file/d/1yMbItvFKVaCT93yPWmlP3883XtJ-wSee/view?usp=sharing",
     ],
@@ -45,6 +48,7 @@ NORMALIZED_DATASET_DIRS = {
     "div2k_train_hr": "DIV2K_train_HR",
     "div2k_valid_hr": "DIV2K_valid_HR",
     "flickr2k": "Flickr2K_HR",
+    "df2k_train": "DF2K",
     "sr_benchmark": "benchmark",
 }
 
@@ -52,6 +56,7 @@ NORMALIZATION_CANDIDATES = {
     "div2k_train_hr": ["DIV2K_train_HR"],
     "div2k_valid_hr": ["DIV2K_valid_HR"],
     "flickr2k": ["Flickr2K", "Flickr2K_HR"],
+    "df2k_train": ["DF2K", "DF2K_HR", "DF2K_train_HR"],
     "sr_benchmark": ["benchmark", "benchmarks"],
 }
 
