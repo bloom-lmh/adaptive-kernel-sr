@@ -14,6 +14,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from models import build_model
 from models.blocks import BasisDirectionalWeightHead
 from models.reconstruction import DifferentiableBicubicReconstructionLayer
+from models.sparse_reconstruction import DifferentiableSparseReconstructionLayer
 from losses import build_distillation_loss, build_loss
 from datasets.paired_image_dataset import _canonical_pair_key, _estimate_patch_difficulty
 from utils import count_parameters, load_checkpoint, save_checkpoint
@@ -59,6 +60,21 @@ class ReconstructionLayerTests(unittest.TestCase):
             blend_map=zero_gate,
         )
         torch.testing.assert_close(hybrid_output, fixed_output, atol=1e-6, rtol=1e-6)
+
+    def test_sparse_reconstruction_constant_input_remains_constant(self) -> None:
+        layer = DifferentiableSparseReconstructionLayer(scale=2, num_support_points=8)
+        lr = torch.ones(1, 3, 6, 8)
+        offsets = torch.zeros(1, 4, 8, 2, 6, 8)
+        weight_logits = torch.randn(1, 4, 8, 6, 8)
+        output, details = layer(lr, sample_offsets=offsets, weight_logits=weight_logits, return_details=True)
+        self.assertEqual(output.shape, (1, 3, 12, 16))
+        torch.testing.assert_close(output, torch.ones_like(output), atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(
+            details["weights"].sum(dim=1),
+            torch.ones(1, 4, 6, 8),
+            atol=1e-5,
+            rtol=1e-5,
+        )
 
 
 class DistillationLossTests(unittest.TestCase):
@@ -581,6 +597,83 @@ class StageTrainingTests(unittest.TestCase):
             save_checkpoint({"model": x2_model.state_dict()}, checkpoint_path)
             checkpoint = load_checkpoint(progressive_model, checkpoint_path, strict=False)
         self.assertGreater(len(checkpoint.get("loaded_keys", [])), 0)
+
+
+class ASRFModelTests(unittest.TestCase):
+    @staticmethod
+    def _build_model(scale: int, ablation_mode: str = "hybrid_router", task_mode: str = "auto") -> torch.nn.Module:
+        return build_model(
+            {
+                "name": "AdaptiveSparseKernelSRNet",
+                "in_channels": 3,
+                "out_channels": 3,
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": scale,
+                "ablation_mode": ablation_mode,
+                "default_task_mode": task_mode,
+                "enable_sharpen_head": True,
+                "enable_denoise_head": True,
+                "sr_strength": 1.0,
+                "sharpen_strength": 0.35,
+                "denoise_strength": 0.35,
+                "env_strength": 0.25,
+                "backbone_type": "distillation",
+                "distillation_rate": 0.5,
+                "num_support_points": 8,
+                "num_sparse_experts": 4,
+                "max_sparse_offset": 0.75,
+                "base_support_scale": 1.1,
+            }
+        )
+
+    def test_asrf_model_supports_x2_and_x4(self) -> None:
+        for scale in (2, 4):
+            model = self._build_model(scale=scale, ablation_mode="hybrid_router")
+            model.eval()
+            lr = torch.rand(2, 3, 8, 10)
+            output, details = model(lr, return_details=True)
+
+            self.assertEqual(output.shape, (2, 3, 8 * scale, 10 * scale))
+            self.assertEqual(details["weights"].shape, (2, 8, scale * scale, 8, 10))
+            self.assertEqual(details["sample_offsets"].shape, (2, scale * scale, 8, 2, 8, 10))
+            self.assertEqual(details["expert_gates"].shape, (2, scale * scale, 4, 8, 10))
+            self.assertEqual(details["support_scale"].shape, (2, scale * scale, 1, 8, 10))
+            self.assertEqual(details["blend_map"].shape, (2, scale * scale, 8, 10))
+            torch.testing.assert_close(
+                details["weights"].sum(dim=1),
+                torch.ones(2, scale * scale, 8, 10),
+                atol=1e-4,
+                rtol=1e-4,
+            )
+            torch.testing.assert_close(
+                details["expert_gates"].sum(dim=2),
+                torch.ones(2, scale * scale, 8, 10),
+                atol=1e-4,
+                rtol=1e-4,
+            )
+            self.assertLess(count_parameters(model), 1_000_000)
+
+    def test_asrf_gradients_flow(self) -> None:
+        model = self._build_model(scale=4, ablation_mode="hybrid_router", task_mode="sr_sharpen_denoise")
+        model.train()
+        lr = torch.rand(1, 3, 8, 8, requires_grad=True)
+        output = model(lr)
+        loss = output.mean()
+        loss.backward()
+
+        self.assertIsNotNone(lr.grad)
+        self.assertGreater(float(lr.grad.abs().sum()), 0.0)
+        parameter_grads = [parameter.grad for parameter in model.parameters() if parameter.requires_grad]
+        self.assertTrue(any(grad is not None and float(grad.abs().sum()) > 0.0 for grad in parameter_grads))
+
+    def test_asrf_bicubic_only_mode_matches_fixed_branch_shape(self) -> None:
+        model = self._build_model(scale=2, ablation_mode="bicubic_only")
+        output, details = model(torch.rand(1, 3, 8, 8), return_details=True)
+        self.assertEqual(output.shape, (1, 3, 16, 16))
+        self.assertEqual(details["active_mode"], "fixed_bicubic")
+        self.assertIsNone(details["sample_offsets"])
 
 
 if __name__ == "__main__":
