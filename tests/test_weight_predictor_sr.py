@@ -15,7 +15,7 @@ from models import build_model
 from models.blocks import BasisDirectionalWeightHead
 from models.reconstruction import DifferentiableBicubicReconstructionLayer
 from losses import build_distillation_loss, build_loss
-from datasets.paired_image_dataset import _estimate_patch_difficulty
+from datasets.paired_image_dataset import _canonical_pair_key, _estimate_patch_difficulty
 from utils import count_parameters, load_checkpoint, save_checkpoint
 from utils.tta import apply_x8_transform, forward_x8_self_ensemble, invert_x8_transform
 from utils.training import apply_train_stage_config, configure_model_trainable_modules
@@ -108,6 +108,11 @@ class HardMiningTests(unittest.TestCase):
         striped[:, ::2, :] = 1.0
         striped[:, 1::2, :] = 0.0
         self.assertGreater(_estimate_patch_difficulty(striped), _estimate_patch_difficulty(flat))
+
+    def test_canonical_pair_key_strips_scale_suffix(self) -> None:
+        self.assertEqual(_canonical_pair_key("baboonx4", 4), "baboon")
+        self.assertEqual(_canonical_pair_key("img001x2", 2), "img001")
+        self.assertEqual(_canonical_pair_key("urban_sample", 4), "urban_sample")
 
 
 class SelfEnsembleTests(unittest.TestCase):

@@ -85,6 +85,14 @@ def _augment(image: np.ndarray, rng: random.Random) -> np.ndarray:
     return image.copy()
 
 
+def _canonical_pair_key(stem: str, scale: int) -> str:
+    suffix = f"x{scale}"
+    lower_stem = stem.lower()
+    if lower_stem.endswith(suffix):
+        return stem[: -len(suffix)]
+    return stem
+
+
 class OnTheFlyTunnelDataset(Dataset):
     def __init__(
         self,
@@ -144,8 +152,8 @@ class PairedImageDataset(Dataset):
         if not lr_root.exists():
             raise FileNotFoundError(f"LR directory not found: {lr_root}")
 
-        hr_files = {path.stem: path for path in list_image_files([hr_root])}
-        lr_files = {path.stem: path for path in list_image_files([lr_root])}
+        hr_files = {_canonical_pair_key(path.stem, scale): path for path in list_image_files([hr_root])}
+        lr_files = {_canonical_pair_key(path.stem, scale): path for path in list_image_files([lr_root])}
         common_keys = sorted(set(hr_files) & set(lr_files))
         if not common_keys:
             raise FileNotFoundError(f"No matching image pairs found between {hr_root} and {lr_root}")
