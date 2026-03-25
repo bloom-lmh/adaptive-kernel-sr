@@ -13,12 +13,6 @@ data:
   rgb_range: 1.0
   train_hr_dirs:
     - data/DF2K/HR
-    - data/DF2K
-    - data/DF2K_HR
-    - data/DF2K_train_HR
-    - data/DIV2K_train_HR
-    - data/Flickr2K_HR
-    - data/Flickr2K
   val_hr_dir: data/benchmark/DIV2KValid/HR
   val_lr_dir: data/benchmark/DIV2KValid/LR_bicubic/X4
   hard_mining:
