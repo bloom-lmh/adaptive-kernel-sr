@@ -128,12 +128,12 @@ def download_file(url: str, destination: Path) -> None:
                 bar.update(len(chunk))
 
 
-def download_with_fallback(urls: Iterable[str], output_root: Path) -> Path:
+def download_with_fallback(dataset_name: str, urls: Iterable[str], output_root: Path) -> Path:
     last_error: Exception | None = None
     for url in urls:
         archive_name = url.split("/")[-1].split("?")[0]
         if archive_name in {"view", "uc"}:
-            archive_name = "sr_benchmark.zip"
+            archive_name = f"{dataset_name}.zip"
         archive_path = output_root / archive_name
         try:
             if not archive_path.exists():
@@ -233,7 +233,7 @@ def main() -> None:
         output_root = ensure_dir(args.output_root)
         extract_root = ensure_dir(args.extract_root)
         for dataset_name in args.dataset:
-            archive_path = download_with_fallback(DATASET_URLS[dataset_name], output_root)
+            archive_path = download_with_fallback(dataset_name, DATASET_URLS[dataset_name], output_root)
             extract_archive(archive_path, extract_root)
             normalize_dataset_dir(dataset_name, extract_root)
             print(f"Downloaded and extracted {dataset_name} to {extract_root}")

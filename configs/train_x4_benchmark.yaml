@@ -12,6 +12,7 @@ data:
   train_degradation_preset: bicubic
   rgb_range: 1.0
   train_hr_dirs:
+    - data/DF2K/HR
     - data/DF2K
     - data/DF2K_HR
     - data/DF2K_train_HR
