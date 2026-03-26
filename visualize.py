@@ -237,6 +237,47 @@ def _build_progressive_board(
     return np.concatenate(panels, axis=1)
 
 
+def _draw_label(image: np.ndarray, label: str) -> np.ndarray:
+    labeled = np.clip(image.astype(np.float32), 0.0, 1.0).copy()
+    height, width = labeled.shape[:2]
+    bar_height = max(24, height // 12)
+    labeled[:bar_height, :, :] *= 0.35
+    font_scale = max(0.45, min(width, height) / 320.0)
+    thickness = max(1, int(round(font_scale)))
+    origin = (10, int(bar_height * 0.72))
+    cv2.putText(
+        labeled,
+        label,
+        origin,
+        cv2.FONT_HERSHEY_SIMPLEX,
+        font_scale,
+        (1.0, 1.0, 1.0),
+        thickness,
+        cv2.LINE_AA,
+    )
+    return labeled
+
+
+def _build_progressive_comparison_board(
+    input_lr: np.ndarray,
+    stage1_prediction: np.ndarray | None,
+    output_sr: np.ndarray,
+    hr_target: np.ndarray | None,
+) -> np.ndarray:
+    final_h, final_w = output_sr.shape[:2]
+    lr_panel = _draw_label(_resize_rgb(input_lr, (final_h, final_w)), "LR")
+    stage1_panel = _draw_label(
+        _resize_rgb(stage1_prediction, (final_h, final_w)) if stage1_prediction is not None else np.zeros_like(lr_panel),
+        "Stage1",
+    )
+    stage2_panel = _draw_label(output_sr.astype(np.float32), "Stage2")
+    if hr_target is not None:
+        hr_panel = _draw_label(_resize_rgb(hr_target, (final_h, final_w)), "HR")
+    else:
+        hr_panel = _draw_label(np.zeros_like(lr_panel), "HR N/A")
+    return np.concatenate([lr_panel, stage1_panel, stage2_panel, hr_panel], axis=1)
+
+
 def _build_target_lookup(target_path: Path) -> dict[str, Path]:
     if not target_path.exists():
         raise FileNotFoundError(f"Target path not found: {target_path}")
@@ -355,6 +396,13 @@ def main() -> None:
         if bool(details.get("progressive", False)):
             board = _build_progressive_board(image, stage1_rgb, restored_rgb)
             save_image(board, image_output_dir / "stage_progression_board.png")
+            comparison_board = _build_progressive_comparison_board(
+                image,
+                stage1_rgb,
+                restored_rgb,
+                None,
+            )
+            save_image(comparison_board, image_output_dir / "stage_comparison_board.png")
 
         top_level_maps: dict[str, np.ndarray | None] = {
             "final_blend_map": _aggregate_gate(details.get("blend_map")),
@@ -393,7 +441,8 @@ def main() -> None:
         if target_lookup:
             target_path = target_lookup.get(image_file.stem)
             if target_path is not None:
-                hr_tensor = numpy_to_tensor(load_image(target_path)).unsqueeze(0).to(device)
+                hr_image = load_image(target_path).astype(np.float32)
+                hr_tensor = numpy_to_tensor(hr_image).unsqueeze(0).to(device)
                 stage_metric_report = _compute_stage_metrics(
                     restored,
                     details,
@@ -401,6 +450,13 @@ def main() -> None:
                     shave_border=shave_border,
                     metric_space=metric_space,
                 )
+                comparison_board = _build_progressive_comparison_board(
+                    image,
+                    stage1_rgb,
+                    restored_rgb,
+                    hr_image,
+                )
+                save_image(comparison_board, image_output_dir / "stage_comparison_board.png")
 
         report = {
             "input": str(image_file),
