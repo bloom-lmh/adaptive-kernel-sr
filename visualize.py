@@ -10,7 +10,7 @@ import numpy as np
 import torch
 
 from models import build_model
-from utils import ensure_dir, load_checkpoint, load_config, save_image, tensor_to_image
+from utils import ensure_dir, load_checkpoint, load_config, save_image, summarize_image_quality, tensor_to_image
 from utils.image_utils import list_image_files, load_image, numpy_to_tensor
 
 
@@ -19,6 +19,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--config", type=str, required=True, help="Path to YAML config.")
     parser.add_argument("--checkpoint", type=str, required=True, help="Checkpoint path.")
     parser.add_argument("--input", type=str, required=True, help="Input image or directory.")
+    parser.add_argument("--target", type=str, default="", help="Optional HR image or directory for per-image stage metrics.")
     parser.add_argument("--output_dir", type=str, default="outputs/visualize", help="Directory to save visualizations.")
     parser.add_argument(
         "--ablation_mode",
@@ -236,6 +237,65 @@ def _build_progressive_board(
     return np.concatenate(panels, axis=1)
 
 
+def _build_target_lookup(target_path: Path) -> dict[str, Path]:
+    if not target_path.exists():
+        raise FileNotFoundError(f"Target path not found: {target_path}")
+    if target_path.is_file():
+        return {target_path.stem: target_path}
+    return {path.stem: path for path in list_image_files([target_path])}
+
+
+def _compute_stage_metrics(
+    restored: torch.Tensor,
+    details: dict[str, Any],
+    hr_tensor: torch.Tensor,
+    shave_border: int,
+    metric_space: str,
+) -> dict[str, float]:
+    metrics = {
+        "stage1_psnr": float("nan"),
+        "stage1_ssim": float("nan"),
+        "stage1_lpips": float("nan"),
+        "stage2_psnr": float("nan"),
+        "stage2_ssim": float("nan"),
+        "stage2_lpips": float("nan"),
+    }
+    stage2_metrics = summarize_image_quality(
+        restored,
+        hr_tensor,
+        shave_border=shave_border,
+        data_range=1.0,
+        lpips_metric=None,
+        metric_space=metric_space,
+    )
+    metrics["stage2_psnr"] = stage2_metrics["psnr"]
+    metrics["stage2_ssim"] = stage2_metrics["ssim"]
+    metrics["stage2_lpips"] = stage2_metrics["lpips"]
+
+    stage1_prediction = details.get("stage1_prediction")
+    if isinstance(stage1_prediction, torch.Tensor):
+        stage1_target = torch.nn.functional.interpolate(
+            hr_tensor,
+            size=stage1_prediction.shape[-2:],
+            mode="bicubic",
+            align_corners=False,
+            antialias=True,
+        ).clamp(0.0, 1.0)
+        stage1_shave = max(0, shave_border // 2)
+        stage1_metrics = summarize_image_quality(
+            stage1_prediction,
+            stage1_target,
+            shave_border=stage1_shave,
+            data_range=1.0,
+            lpips_metric=None,
+            metric_space=metric_space,
+        )
+        metrics["stage1_psnr"] = stage1_metrics["psnr"]
+        metrics["stage1_ssim"] = stage1_metrics["ssim"]
+        metrics["stage1_lpips"] = stage1_metrics["lpips"]
+    return metrics
+
+
 @torch.no_grad()
 def main() -> None:
     args = parse_args()
@@ -271,6 +331,11 @@ def main() -> None:
     image_files = list_image_files([input_path]) if input_path.is_dir() else [input_path]
     if not image_files:
         raise FileNotFoundError(f"No images found in {input_path}")
+    target_lookup: dict[str, Path] = {}
+    if args.target:
+        target_lookup = _build_target_lookup(Path(args.target))
+    shave_border = int(config.get("eval", {}).get("shave_border", config.get("data", {}).get("scale", 0)))
+    metric_space = str(config.get("eval", {}).get("metric_space", "y")).lower()
 
     for image_file in image_files[: max(1, args.max_images)]:
         image = load_image(image_file).astype(np.float32)
@@ -317,6 +382,25 @@ def main() -> None:
             image_output_dir,
             overlay_alpha=float(args.overlay_alpha),
         )
+        stage_metric_report = {
+            "stage1_psnr": float("nan"),
+            "stage1_ssim": float("nan"),
+            "stage1_lpips": float("nan"),
+            "stage2_psnr": float("nan"),
+            "stage2_ssim": float("nan"),
+            "stage2_lpips": float("nan"),
+        }
+        if target_lookup:
+            target_path = target_lookup.get(image_file.stem)
+            if target_path is not None:
+                hr_tensor = numpy_to_tensor(load_image(target_path)).unsqueeze(0).to(device)
+                stage_metric_report = _compute_stage_metrics(
+                    restored,
+                    details,
+                    hr_tensor,
+                    shave_border=shave_border,
+                    metric_space=metric_space,
+                )
 
         report = {
             "input": str(image_file),
@@ -325,11 +409,14 @@ def main() -> None:
             "share_stage_weights": bool(details.get("share_stage_weights", False)),
             "task_mode": details.get("task_mode"),
             "active_mode": details.get("active_mode"),
+            "metric_space": metric_space,
+            "shave_border": shave_border,
             "stage1_report": stage1_report,
             "stage2_report": stage2_report,
         }
         report.update(_flatten_stage_report("stage1", stage1_report))
         report.update(_flatten_stage_report("stage2", stage2_report))
+        report.update(stage_metric_report)
         with (image_output_dir / "visualization_report.json").open("w", encoding="utf-8") as handle:
             json.dump(report, handle, indent=2, ensure_ascii=False)
         print(f"Saved visualization bundle: {image_output_dir}")
