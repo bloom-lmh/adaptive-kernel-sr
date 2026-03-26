@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import torch
+import torch.nn.functional as F
 import yaml
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import CosineAnnealingLR
@@ -171,10 +172,61 @@ def build_teacher_bundle(
     return teacher_model, distill_criterion, distill_cfg
 
 
+def build_progressive_auxiliary_bundle(
+    config: dict[str, Any],
+) -> tuple[torch.nn.Module | None, dict[str, Any] | None]:
+    aux_cfg = config.get("train", {}).get("progressive_auxiliary", {})
+    if not aux_cfg.get("enabled", False):
+        return None, None
+    aux_loss_cfg = aux_cfg.get("loss")
+    if isinstance(aux_loss_cfg, dict):
+        return build_loss(aux_loss_cfg), aux_cfg
+    return build_loss(config["loss"]), aux_cfg
+
+
+def compute_progressive_auxiliary_loss(
+    student_details: dict[str, Any] | None,
+    hr: torch.Tensor,
+    auxiliary_criterion: torch.nn.Module | None,
+    auxiliary_cfg: dict[str, Any] | None,
+) -> dict[str, torch.Tensor]:
+    zero = hr.new_tensor(0.0)
+    aux_dict = {
+        "loss": zero,
+        "raw_loss": zero,
+    }
+    if auxiliary_criterion is None or auxiliary_cfg is None or not student_details:
+        return aux_dict
+
+    stage1_prediction = student_details.get("stage1_prediction")
+    if not isinstance(stage1_prediction, torch.Tensor):
+        return aux_dict
+
+    target_mode = str(auxiliary_cfg.get("target_mode", "bicubic_downsample")).lower()
+    target_size = stage1_prediction.shape[-2:]
+    if target_mode != "bicubic_downsample":
+        raise ValueError(f"Unsupported progressive auxiliary target mode: {target_mode}")
+    stage1_target = F.interpolate(
+        hr,
+        size=target_size,
+        mode="bicubic",
+        align_corners=False,
+        antialias=True,
+    ).clamp(0.0, 1.0)
+
+    raw_aux_loss = auxiliary_criterion(stage1_prediction, stage1_target)["loss"]
+    weighted_aux_loss = float(auxiliary_cfg.get("weight", 0.0)) * raw_aux_loss
+    aux_dict["loss"] = weighted_aux_loss
+    aux_dict["raw_loss"] = raw_aux_loss.detach()
+    return aux_dict
+
+
 def train_one_epoch(
     model: torch.nn.Module,
     loader: DataLoader,
     criterion: torch.nn.Module,
+    auxiliary_criterion: torch.nn.Module | None,
+    auxiliary_cfg: dict[str, Any] | None,
     teacher_model: torch.nn.Module | None,
     distill_criterion: torch.nn.Module | None,
     distill_cfg: dict[str, Any] | None,
@@ -201,6 +253,7 @@ def train_one_epoch(
     edge_meter = AverageMeter()
     laplacian_meter = AverageMeter()
     frequency_meter = AverageMeter()
+    progressive_aux_meter = AverageMeter()
     distill_meter = AverageMeter()
     distill_image_meter = AverageMeter()
     distill_luma_meter = AverageMeter()
@@ -223,12 +276,28 @@ def train_one_epoch(
                 "weight_loss": lr.new_tensor(0.0),
                 "adaptive_weight_loss": lr.new_tensor(0.0),
             }
-            if teacher_model is not None and distill_criterion is not None:
+            progressive_aux_loss_dict = {
+                "loss": lr.new_tensor(0.0),
+                "raw_loss": lr.new_tensor(0.0),
+            }
+            needs_details = (
+                (teacher_model is not None and distill_criterion is not None)
+                or (auxiliary_criterion is not None and auxiliary_cfg is not None)
+            )
+            student_details = None
+            if needs_details:
                 prediction, student_details = model(lr, return_details=True)
             else:
                 prediction = model(lr)
             loss_dict = criterion(prediction, hr)
             loss = loss_dict["loss"]
+            progressive_aux_loss_dict = compute_progressive_auxiliary_loss(
+                student_details,
+                hr,
+                auxiliary_criterion,
+                auxiliary_cfg,
+            )
+            loss = loss + progressive_aux_loss_dict["loss"]
             if teacher_model is not None and distill_criterion is not None:
                 teacher_task_mode = None if distill_cfg is None else distill_cfg.get("teacher_task_mode")
                 with torch.no_grad():
@@ -287,6 +356,7 @@ def train_one_epoch(
         edge_meter.update(loss_dict["edge_loss"].item(), batch_size)
         laplacian_meter.update(loss_dict.get("laplacian_loss", torch.tensor(0.0, device=lr.device)).item(), batch_size)
         frequency_meter.update(loss_dict.get("frequency_loss", torch.tensor(0.0, device=lr.device)).item(), batch_size)
+        progressive_aux_meter.update(progressive_aux_loss_dict["raw_loss"].item(), batch_size)
         distill_meter.update(distill_loss_dict["loss"].item(), batch_size)
         distill_image_meter.update(distill_loss_dict["image_loss"].item(), batch_size)
         distill_luma_meter.update(distill_loss_dict["luma_loss"].item(), batch_size)
@@ -297,7 +367,7 @@ def train_one_epoch(
         progress.set_postfix(loss=f"{loss_meter.avg:.4f}", pixel=f"{pixel_meter.avg:.4f}")
         if step % log_interval == 0:
             logger.info(
-                "Epoch %d Step %d/%d - loss=%.4f pixel=%.4f luma=%.4f ssim=%.4f edge=%.4f lap=%.4f freq=%.4f dist=%.4f dimg=%.4f dw=%.4f",
+                "Epoch %d Step %d/%d - loss=%.4f pixel=%.4f luma=%.4f ssim=%.4f edge=%.4f lap=%.4f freq=%.4f aux=%.4f dist=%.4f dimg=%.4f dw=%.4f",
                 epoch,
                 step,
                 len(loader),
@@ -308,6 +378,7 @@ def train_one_epoch(
                 edge_meter.avg,
                 laplacian_meter.avg,
                 frequency_meter.avg,
+                progressive_aux_meter.avg,
                 distill_meter.avg,
                 distill_image_meter.avg,
                 distill_weight_meter.avg,
@@ -321,6 +392,7 @@ def train_one_epoch(
         "edge_loss": edge_meter.avg,
         "laplacian_loss": laplacian_meter.avg,
         "frequency_loss": frequency_meter.avg,
+        "progressive_aux_loss": progressive_aux_meter.avg,
         "distill_loss": distill_meter.avg,
         "distill_image_loss": distill_image_meter.avg,
         "distill_luma_loss": distill_luma_meter.avg,
@@ -438,6 +510,7 @@ def main() -> None:
             "train_edge",
             "train_laplacian",
             "train_frequency",
+            "train_progressive_aux",
             "train_distill",
             "train_distill_image",
             "train_distill_luma",
@@ -469,6 +542,9 @@ def main() -> None:
         optimizer = NoOpOptimizer()
         scheduler = NoOpScheduler()
     criterion = build_loss(config["loss"]).to(device)
+    auxiliary_criterion, auxiliary_cfg = build_progressive_auxiliary_bundle(config)
+    if auxiliary_criterion is not None:
+        auxiliary_criterion = auxiliary_criterion.to(device)
     teacher_model, distill_criterion, distill_cfg = build_teacher_bundle(config, device, logger)
     ema_cfg = config["train"].get("ema", {})
     ema_model = ModelEMA(model, decay=float(ema_cfg.get("decay", 0.999))) if ema_cfg.get("enabled", False) else None
@@ -538,6 +614,10 @@ def main() -> None:
     if missing_modules:
         logger.warning("Missing modules in stage plan: %s", ", ".join(missing_modules))
     logger.info("Trainable parameter ratio: %.3f M / %.3f M", trainable_count / 1e6, total_count / 1e6)
+    logger.info(
+        "Progressive auxiliary: %s",
+        f"enabled (weight={auxiliary_cfg.get('weight', 0.0):.3f})" if auxiliary_cfg is not None else "disabled",
+    )
     logger.info("Distillation: %s", "enabled" if teacher_model is not None and distill_criterion is not None else "disabled")
     logger.info("EMA: %s", f"enabled (decay={ema_model.decay:.6f})" if ema_model is not None else "disabled")
 
@@ -550,6 +630,8 @@ def main() -> None:
             model,
             train_loader,
             criterion,
+            auxiliary_criterion,
+            auxiliary_cfg,
             teacher_model,
             distill_criterion,
             distill_cfg,
@@ -570,6 +652,7 @@ def main() -> None:
         writer.add_scalar("train/edge_loss", train_metrics["edge_loss"], epoch)
         writer.add_scalar("train/laplacian_loss", train_metrics["laplacian_loss"], epoch)
         writer.add_scalar("train/frequency_loss", train_metrics["frequency_loss"], epoch)
+        writer.add_scalar("train/progressive_aux_loss", train_metrics["progressive_aux_loss"], epoch)
         writer.add_scalar("train/distill_loss", train_metrics["distill_loss"], epoch)
         writer.add_scalar("train/distill_image_loss", train_metrics["distill_image_loss"], epoch)
         writer.add_scalar("train/distill_luma_loss", train_metrics["distill_luma_loss"], epoch)
@@ -642,6 +725,7 @@ def main() -> None:
                     "train_edge": train_metrics["edge_loss"],
                     "train_laplacian": train_metrics["laplacian_loss"],
                     "train_frequency": train_metrics["frequency_loss"],
+                    "train_progressive_aux": train_metrics["progressive_aux_loss"],
                     "train_distill": train_metrics["distill_loss"],
                     "train_distill_image": train_metrics["distill_image_loss"],
                     "train_distill_luma": train_metrics["distill_luma_loss"],
@@ -655,7 +739,7 @@ def main() -> None:
             )
         )
         logger.info(
-            "Epoch %d summary - loss=%.4f pixel=%.4f luma=%.4f ssim=%.4f edge=%.4f lap=%.4f freq=%.4f dist=%.4f dimg=%.4f dw=%.4f val_psnr=%.4f",
+            "Epoch %d summary - loss=%.4f pixel=%.4f luma=%.4f ssim=%.4f edge=%.4f lap=%.4f freq=%.4f aux=%.4f dist=%.4f dimg=%.4f dw=%.4f val_psnr=%.4f",
             epoch,
             train_metrics["loss"],
             train_metrics["pixel_loss"],
@@ -664,6 +748,7 @@ def main() -> None:
             train_metrics["edge_loss"],
             train_metrics["laplacian_loss"],
             train_metrics["frequency_loss"],
+            train_metrics["progressive_aux_loss"],
             train_metrics["distill_loss"],
             train_metrics["distill_image_loss"],
             train_metrics["distill_weight_loss"],

@@ -69,6 +69,20 @@ train:
   ema:
     enabled: true
     decay: 0.9995
+  progressive_auxiliary:
+    enabled: true
+    weight: 0.22
+    target_mode: bicubic_downsample
+    loss:
+      pixel_weight: 1.0
+      luma_weight: 0.35
+      ssim_weight: 0.04
+      y_ssim_weight: 0.08
+      edge_weight: 0.02
+      contrast_weight: 0.03
+      directional_weight: 0.01
+      laplacian_weight: 0.0
+      frequency_weight: 0.0
   stage_plan:
     benchmark_headwarm:
       experiment_suffix: stage_benchmark_headwarm
@@ -88,6 +102,10 @@ train:
         resume_optimizer: false
         resume_reset_epoch: true
         resume_reset_best: true
+        progressive_auxiliary:
+          enabled: true
+          weight: 0.18
+          target_mode: bicubic_downsample
       loss:
         pixel_weight: 1.0
         luma_weight: 0.48
@@ -136,6 +154,10 @@ train:
         ema:
           enabled: true
           decay: 0.9995
+        progressive_auxiliary:
+          enabled: true
+          weight: 0.25
+          target_mode: bicubic_downsample
       loss:
         pixel_weight: 1.0
         luma_weight: 0.50
@@ -195,6 +217,10 @@ train:
         ema:
           enabled: true
           decay: 0.9996
+        progressive_auxiliary:
+          enabled: true
+          weight: 0.32
+          target_mode: bicubic_downsample
       loss:
         pixel_weight: 1.0
         luma_weight: 0.52

@@ -1,0 +1,270 @@
+experiment_name: progressive_asrf_sr_x4_light
+output_dir: outputs
+seed: 3407
+device: auto
+
+data:
+  scale: 4
+  patch_size: 288
+  num_workers: 4
+  train_repeat: 12
+  augment: true
+  train_degradation_preset: bicubic
+  rgb_range: 1.0
+  train_hr_dirs:
+    - data/DF2K/HR
+  val_hr_dir: data/benchmark/DIV2KValid/HR
+  val_lr_dir: data/benchmark/DIV2KValid/LR_bicubic/X4
+  hard_mining:
+    enabled: true
+    candidate_patches: 8
+    random_ratio: 0.12
+  train_degradation:
+    low_light_prob: 0.0
+    noise_prob: 0.0
+    blur_prob: 0.0
+    jpeg_prob: 0.0
+    haze_prob: 0.0
+
+model:
+  name: ProgressiveAdaptiveSparseKernelSRNet
+  in_channels: 3
+  out_channels: 3
+  feat_channels: 48
+  cond_dim: 24
+  num_blocks: 8
+  upscale: 4
+  ablation_mode: hybrid_router
+  backbone_type: distillation
+  distillation_rate: 0.5
+  cubic_a: -0.75
+  padding_mode: reflect
+  router_prior_mix: 0.50
+  complexity_temperature: 6.0
+  default_task_mode: sr_only
+  enable_sharpen_head: false
+  enable_denoise_head: false
+  sr_strength: 1.0
+  sharpen_strength: 0.0
+  denoise_strength: 0.0
+  env_strength: 0.03
+  num_support_points: 8
+  num_sparse_experts: 4
+  max_sparse_offset: 0.90
+  base_support_scale: 1.10
+  share_stage_weights: true
+  clamp_intermediate: true
+
+train:
+  epochs: 56
+  batch_size: 6
+  lr: 0.00006
+  weight_decay: 0.00003
+  grad_clip: 0.08
+  amp: true
+  log_interval: 100
+  val_interval: 1
+  save_interval: 2
+  resume: ""
+  ema:
+    enabled: true
+    decay: 0.9995
+  progressive_auxiliary:
+    enabled: true
+    weight: 0.20
+    target_mode: bicubic_downsample
+    loss:
+      pixel_weight: 1.0
+      luma_weight: 0.32
+      ssim_weight: 0.04
+      y_ssim_weight: 0.08
+      edge_weight: 0.02
+      contrast_weight: 0.03
+      directional_weight: 0.01
+      laplacian_weight: 0.0
+      frequency_weight: 0.0
+  stage_plan:
+    benchmark_headwarm:
+      experiment_suffix: stage_benchmark_headwarm
+      model:
+        ablation_mode: weight_predictor
+        default_task_mode: sr_only
+        enable_sharpen_head: false
+        enable_denoise_head: false
+        env_strength: 0.0
+      train:
+        epochs: 10
+        lr: 0.00006
+        weight_decay: 0.00003
+        grad_clip: 0.08
+        batch_size: 6
+        resume_strict: false
+        resume_optimizer: false
+        resume_reset_epoch: true
+        resume_reset_best: true
+        progressive_auxiliary:
+          enabled: true
+          weight: 0.16
+          target_mode: bicubic_downsample
+      loss:
+        pixel_weight: 1.0
+        luma_weight: 0.46
+        ssim_weight: 0.06
+        y_ssim_weight: 0.11
+        edge_weight: 0.03
+        contrast_weight: 0.05
+        directional_weight: 0.02
+        laplacian_weight: 0.01
+        frequency_weight: 0.00
+      eval:
+        metric_space: y
+        best_metric: psnr
+        best_metric_mode: max
+        save_images: false
+      trainable_modules:
+        - stage1_model
+    benchmark_joint:
+      experiment_suffix: stage_benchmark_joint
+      model:
+        ablation_mode: weight_predictor
+        default_task_mode: sr_only
+        enable_sharpen_head: false
+        enable_denoise_head: false
+        env_strength: 0.0
+      data:
+        patch_size: 288
+        train_repeat: 14
+        hard_mining:
+          enabled: true
+          candidate_patches: 10
+          random_ratio: 0.08
+          structure_weight: 1.0
+          directionality_weight: 0.42
+      train:
+        epochs: 22
+        lr: 0.000025
+        weight_decay: 0.00003
+        grad_clip: 0.06
+        batch_size: 6
+        resume_strict: true
+        resume_optimizer: false
+        resume_reset_epoch: true
+        resume_reset_best: true
+        ema:
+          enabled: true
+          decay: 0.9995
+        progressive_auxiliary:
+          enabled: true
+          weight: 0.22
+          target_mode: bicubic_downsample
+      loss:
+        pixel_weight: 1.0
+        luma_weight: 0.48
+        ssim_weight: 0.06
+        y_ssim_weight: 0.12
+        edge_weight: 0.03
+        contrast_weight: 0.05
+        directional_weight: 0.03
+        laplacian_weight: 0.01
+        frequency_weight: 0.00
+      eval:
+        metric_space: y
+        best_metric: psnr
+        best_metric_mode: max
+        save_images: false
+      trainable_modules:
+        - stage1_model
+    benchmark_structure_push:
+      experiment_suffix: stage_benchmark_structure_push
+      model:
+        ablation_mode: weight_predictor
+        default_task_mode: sr_only
+        enable_sharpen_head: false
+        enable_denoise_head: false
+        env_strength: 0.0
+        num_sparse_experts: 5
+        max_sparse_offset: 0.95
+        base_support_scale: 1.18
+      data:
+        train_hr_dirs:
+          - data/DF2K/HR
+          - data/benchmark/Urban100/HR
+          - data/benchmark/Manga109/HR
+        source_repeat_map:
+          data/DF2K/HR: 1
+          data/benchmark/Urban100/HR: 6
+          data/benchmark/Manga109/HR: 10
+        patch_size: 288
+        train_repeat: 16
+        hard_mining:
+          enabled: true
+          candidate_patches: 12
+          random_ratio: 0.03
+          structure_weight: 1.30
+          directionality_weight: 0.68
+      train:
+        epochs: 14
+        lr: 0.000005
+        weight_decay: 0.00002
+        grad_clip: 0.05
+        batch_size: 6
+        resume_strict: false
+        resume_optimizer: false
+        resume_reset_epoch: true
+        resume_reset_best: true
+        ema:
+          enabled: true
+          decay: 0.9996
+        progressive_auxiliary:
+          enabled: true
+          weight: 0.28
+          target_mode: bicubic_downsample
+      loss:
+        pixel_weight: 1.0
+        luma_weight: 0.50
+        ssim_weight: 0.06
+        y_ssim_weight: 0.13
+        edge_weight: 0.035
+        contrast_weight: 0.05
+        directional_weight: 0.05
+        laplacian_weight: 0.015
+        frequency_weight: 0.00
+      eval:
+        metric_space: y
+        best_metric: psnr
+        best_metric_mode: max
+        save_images: false
+      trainable_modules:
+        - stage1_model
+
+loss:
+  pixel_weight: 1.0
+  luma_weight: 0.44
+  ssim_weight: 0.05
+  y_ssim_weight: 0.10
+  edge_weight: 0.03
+  contrast_weight: 0.05
+  directional_weight: 0.0
+  laplacian_weight: 0.01
+  frequency_weight: 0.00
+
+eval:
+  shave_border: 4
+  save_images: false
+  max_save_images: 0
+  metric_space: y
+  best_metric: psnr
+  best_metric_mode: max
+  compute_lpips_during_train: false
+  latency_warmup: 10
+  latency_runs: 30
+  latency_amp: false
+
+infer:
+  tile: 0
+  tile_overlap: 16
+
+export:
+  input_shape: [1, 3, 64, 64]
+  opset: 17
+  dynamic_axes: true

@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 import torch
+import torch.nn.functional as F
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -17,6 +18,7 @@ from models.reconstruction import DifferentiableBicubicReconstructionLayer
 from models.sparse_reconstruction import DifferentiableSparseReconstructionLayer
 from losses import build_distillation_loss, build_loss
 from datasets.paired_image_dataset import OnTheFlyTunnelDataset, _canonical_pair_key, _estimate_patch_difficulty
+from train import build_progressive_auxiliary_bundle, compute_progressive_auxiliary_loss
 from utils import count_parameters, load_checkpoint, save_checkpoint, save_image
 from utils.tta import apply_x8_transform, forward_x8_self_ensemble, invert_x8_transform
 from utils.training import apply_train_stage_config, configure_model_trainable_modules
@@ -118,6 +120,41 @@ class DistillationLossTests(unittest.TestCase):
         torch.testing.assert_close(loss_dict["y_ssim_loss"], torch.tensor(0.0), atol=1e-6, rtol=1e-6)
         torch.testing.assert_close(loss_dict["contrast_loss"], torch.tensor(0.0), atol=1e-6, rtol=1e-6)
         torch.testing.assert_close(loss_dict["directional_loss"], torch.tensor(0.0), atol=1e-5, rtol=1e-5)
+
+    def test_progressive_auxiliary_loss_matches_downsampled_stage_target(self) -> None:
+        config = {
+            "loss": {"pixel_weight": 1.0},
+            "train": {
+                "progressive_auxiliary": {
+                    "enabled": True,
+                    "weight": 0.25,
+                    "target_mode": "bicubic_downsample",
+                    "loss": {"pixel_weight": 1.0},
+                }
+            },
+        }
+        auxiliary_criterion, auxiliary_cfg = build_progressive_auxiliary_bundle(config)
+        self.assertIsNotNone(auxiliary_criterion)
+        self.assertIsNotNone(auxiliary_cfg)
+
+        hr = torch.rand(1, 3, 32, 32)
+        stage1_prediction = F.interpolate(hr, scale_factor=0.5, mode="bicubic", align_corners=False, antialias=True)
+        loss_dict = compute_progressive_auxiliary_loss(
+            {"stage1_prediction": stage1_prediction},
+            hr,
+            auxiliary_criterion,
+            auxiliary_cfg,
+        )
+        expected_target = F.interpolate(
+            hr,
+            size=stage1_prediction.shape[-2:],
+            mode="bicubic",
+            align_corners=False,
+            antialias=True,
+        ).clamp(0.0, 1.0)
+        expected_raw = auxiliary_criterion(stage1_prediction, expected_target)["loss"]
+        torch.testing.assert_close(loss_dict["raw_loss"], expected_raw.detach(), atol=1e-6, rtol=1e-6)
+        torch.testing.assert_close(loss_dict["loss"], 0.25 * expected_raw.detach(), atol=1e-6, rtol=1e-6)
 
 
 class HardMiningTests(unittest.TestCase):
