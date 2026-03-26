@@ -204,6 +204,7 @@ def _save_stage_visuals(
     sparse_profile = _extract_center_sparse_profile(details)
     report = {
         "available": True,
+        "stage_name": stage_name,
         "environment_stats": details.get("environment_stats")[0].detach().cpu().tolist() if isinstance(details.get("environment_stats"), torch.Tensor) else None,
         "scene_scores": details.get("scene_scores")[0].detach().cpu().tolist() if isinstance(details.get("scene_scores"), torch.Tensor) else None,
         "task_coefficients": details.get("task_coefficients")[0].detach().cpu().tolist() if isinstance(details.get("task_coefficients"), torch.Tensor) else None,
@@ -213,6 +214,13 @@ def _save_stage_visuals(
     with (stage_dir / "stage_report.json").open("w", encoding="utf-8") as handle:
         json.dump(report, handle, indent=2, ensure_ascii=False)
     return report
+
+
+def _flatten_stage_report(stage_name: str, report: dict[str, Any]) -> dict[str, Any]:
+    flattened: dict[str, Any] = {}
+    for key, value in report.items():
+        flattened[f"{stage_name}_{key}"] = value
+    return flattened
 
 
 def _build_progressive_board(
@@ -317,9 +325,11 @@ def main() -> None:
             "share_stage_weights": bool(details.get("share_stage_weights", False)),
             "task_mode": details.get("task_mode"),
             "active_mode": details.get("active_mode"),
-            "stage1": stage1_report,
-            "stage2": stage2_report,
+            "stage1_report": stage1_report,
+            "stage2_report": stage2_report,
         }
+        report.update(_flatten_stage_report("stage1", stage1_report))
+        report.update(_flatten_stage_report("stage2", stage2_report))
         with (image_output_dir / "visualization_report.json").open("w", encoding="utf-8") as handle:
             json.dump(report, handle, indent=2, ensure_ascii=False)
         print(f"Saved visualization bundle: {image_output_dir}")
