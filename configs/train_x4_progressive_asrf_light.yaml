@@ -54,6 +54,8 @@ model:
   base_support_scale: 1.10
   share_stage_weights: true
   clamp_intermediate: true
+  enable_stage_adapters: true
+  stage_adapter_dim: 16
 
 train:
   epochs: 56
@@ -123,6 +125,7 @@ train:
         save_images: false
       trainable_modules:
         - stage1_model
+        - stage_adapter
     benchmark_joint:
       experiment_suffix: stage_benchmark_joint
       model:
@@ -174,6 +177,7 @@ train:
         save_images: false
       trainable_modules:
         - stage1_model
+        - stage_adapter
     benchmark_structure_push:
       experiment_suffix: stage_benchmark_structure_push
       model:
@@ -236,6 +240,7 @@ train:
         save_images: false
       trainable_modules:
         - stage1_model
+        - stage_adapter
 
 loss:
   pixel_weight: 1.0

@@ -830,7 +830,49 @@ class ASRFModelTests(unittest.TestCase):
         self.assertEqual(details["stage1_prediction"].shape, (1, 3, 16, 16))
         self.assertIn("stage1_details", details)
         self.assertIn("stage2_details", details)
+        self.assertIn("stage1_context", details)
+        self.assertIn("stage2_context", details)
         self.assertEqual(details["expert_gates"].shape, (1, 4, 5, 16, 16))
+
+    def test_progressive_asrf_stage_adapter_can_separate_stage_contexts(self) -> None:
+        model = build_model(
+            {
+                "name": "ProgressiveAdaptiveSparseKernelSRNet",
+                "in_channels": 3,
+                "out_channels": 3,
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 4,
+                "ablation_mode": "weight_predictor",
+                "default_task_mode": "sr_only",
+                "enable_sharpen_head": False,
+                "enable_denoise_head": False,
+                "num_support_points": 8,
+                "num_sparse_experts": 4,
+                "share_stage_weights": True,
+                "enable_stage_adapters": True,
+                "stage_adapter_dim": 8,
+            }
+        )
+        with torch.no_grad():
+            model.stage_adapter.embedding.weight.zero_()
+            model.stage_adapter.embedding.weight[1, 0] = 1.0
+            model.stage_adapter.proj.weight.zero_()
+            model.stage_adapter.proj.bias.zero_()
+            model.stage_adapter.proj.weight[0, 0] = 1.0
+            model.stage_adapter.proj.weight[1, 0] = 1.0
+            model.stage_adapter.proj.weight[5, 0] = 1.0
+
+        _, details = model(torch.rand(1, 3, 8, 8), return_details=True)
+        stage1_context = details["stage1_context"]
+        stage2_context = details["stage2_context"]
+        self.assertIsInstance(stage1_context, dict)
+        self.assertIsInstance(stage2_context, dict)
+        torch.testing.assert_close(stage1_context["offset_gain"], torch.ones_like(stage1_context["offset_gain"]))
+        self.assertGreater(float(stage2_context["offset_gain"].item()), 1.0)
+        self.assertGreater(float(stage2_context["support_bias"].abs().item()), 0.0)
+        self.assertGreater(float(stage2_context["expert_logit_bias"].abs().sum().item()), 0.0)
 
     def test_progressive_asrf_can_load_single_stage_checkpoint(self) -> None:
         single_stage = build_model(

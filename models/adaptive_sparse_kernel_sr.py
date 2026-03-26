@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import torch
 import torch.nn as nn
 
@@ -292,9 +294,27 @@ class AdaptiveSparseKernelSRNet(nn.Module):
         detail_prior: torch.Tensor,
         denoise_prior: torch.Tensor,
         directional_priors: torch.Tensor,
+        stage_context: dict[str, torch.Tensor] | None = None,
     ) -> tuple[dict[str, torch.Tensor], torch.Tensor | None, torch.Tensor | None]:
         head_outputs = self.asrf_head(features, env_embedding=env_embedding)
         batch_size, subpixels, _, _, _ = head_outputs["expert_logits"].shape
+        stage_context = stage_context or {}
+
+        offset_gain = stage_context.get("offset_gain")
+        if isinstance(offset_gain, torch.Tensor):
+            head_outputs["offset_residual"] = head_outputs["offset_residual"] * offset_gain.view(batch_size, 1, 1, 1, 1, 1)
+
+        support_bias = stage_context.get("support_bias")
+        if isinstance(support_bias, torch.Tensor):
+            head_outputs["support_scale"] = (head_outputs["support_scale"] + support_bias.view(batch_size, 1, 1, 1, 1)).clamp(0.55, 3.50)
+
+        anisotropy_bias = stage_context.get("anisotropy_bias")
+        if isinstance(anisotropy_bias, torch.Tensor):
+            head_outputs["anisotropy"] = (head_outputs["anisotropy"] + anisotropy_bias.view(batch_size, 1, 1, 1, 1)).clamp(0.05, 1.20)
+
+        direction_gain = stage_context.get("direction_gain")
+        if isinstance(direction_gain, torch.Tensor):
+            head_outputs["direction"] = head_outputs["direction"] * direction_gain.view(batch_size, 1, 1, 1, 1)
 
         detail_map = detail_prior.unsqueeze(1)
         denoise_map = denoise_prior.unsqueeze(1)
@@ -320,6 +340,9 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             expert_bias_terms.append(line_bias)
         expert_bias = torch.cat(expert_bias_terms, dim=2).expand(-1, subpixels, -1, -1, -1)
         expert_logits = head_outputs["expert_logits"] + expert_bias
+        expert_logit_bias = stage_context.get("expert_logit_bias")
+        if isinstance(expert_logit_bias, torch.Tensor):
+            expert_logits = expert_logits + expert_logit_bias.view(batch_size, 1, self.num_sparse_experts, 1, 1)
         expert_gates = torch.softmax(expert_logits, dim=2)
 
         anchor_offsets = torch.einsum(
@@ -363,6 +386,10 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             blend_map, complexity_prior, learned_gate = self.router(features, x, env_embedding)
             sparse_gate = (0.5 * sparse_gate + 0.5 * blend_map).clamp(0.0, 1.0)
 
+        sparse_gate_bias = stage_context.get("sparse_gate_bias")
+        if isinstance(sparse_gate_bias, torch.Tensor):
+            sparse_gate = sparse_gate + sparse_gate_bias.view(batch_size, 1, 1, 1)
+
         sparse_gate = sparse_gate + (
             0.14 * task_coefficients[:, 1:2].view(batch_size, 1, 1, 1) * detail_prior
             - 0.18 * task_coefficients[:, 2:3].view(batch_size, 1, 1, 1) * denoise_prior
@@ -394,6 +421,7 @@ class AdaptiveSparseKernelSRNet(nn.Module):
         sharpen_strength: float | None = None,
         denoise_strength: float | None = None,
         env_strength: float | None = None,
+        stage_context: dict[str, torch.Tensor] | None = None,
         return_details: bool = False,
     ) -> torch.Tensor | tuple[torch.Tensor, dict[str, torch.Tensor | str | bool | None]]:
         active_mode = self.resolve_reconstruction_mode(mode)
@@ -454,6 +482,7 @@ class AdaptiveSparseKernelSRNet(nn.Module):
                 detail_prior=detail_prior,
                 denoise_prior=denoise_prior,
                 directional_priors=directional_priors,
+                stage_context=stage_context,
             )
             sparse_output, sparse_details = self.sparse_reconstruction(
                 x,
@@ -508,6 +537,13 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             "shaped_anchor_offsets": sparse_field["shaped_anchor_offsets"] if sparse_field is not None else None,
             "offset_residual": sparse_field["offset_residual"] if sparse_field is not None else None,
             "raw_weight_logits": sparse_field["weight_logits"] if sparse_field is not None else None,
+            "stage_context": {
+                key: value.detach()
+                for key, value in stage_context.items()
+                if isinstance(value, torch.Tensor)
+            }
+            if stage_context
+            else None,
         }
         return output, details
 

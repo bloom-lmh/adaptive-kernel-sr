@@ -8,6 +8,51 @@ import torch.nn as nn
 from models.adaptive_sparse_kernel_sr import AdaptiveSparseKernelSRNet
 
 
+class ProgressiveStageAdapter(nn.Module):
+    def __init__(
+        self,
+        num_stages: int,
+        num_sparse_experts: int,
+        adapter_dim: int = 16,
+        enabled: bool = True,
+    ) -> None:
+        super().__init__()
+        self.enabled = bool(enabled)
+        self.num_sparse_experts = int(num_sparse_experts)
+        if not self.enabled:
+            self.embedding = None
+            self.proj = None
+            return
+
+        self.embedding = nn.Embedding(num_stages, adapter_dim)
+        self.proj = nn.Linear(adapter_dim, 5 + num_sparse_experts)
+        nn.init.zeros_(self.embedding.weight)
+        nn.init.zeros_(self.proj.weight)
+        nn.init.zeros_(self.proj.bias)
+
+    def forward(
+        self,
+        stage_index: int,
+        batch_size: int,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> dict[str, torch.Tensor]:
+        if not self.enabled or self.embedding is None or self.proj is None:
+            return {}
+
+        stage_ids = torch.full((batch_size,), int(stage_index), device=device, dtype=torch.long)
+        stage_embedding = self.embedding(stage_ids)
+        stage_params = self.proj(stage_embedding).to(dtype=dtype)
+        return {
+            "offset_gain": (1.0 + 0.15 * torch.tanh(stage_params[:, 0:1])).clamp(0.70, 1.35),
+            "support_bias": 0.18 * torch.tanh(stage_params[:, 1:2]),
+            "anisotropy_bias": 0.14 * torch.tanh(stage_params[:, 2:3]),
+            "direction_gain": (1.0 + 0.20 * torch.tanh(stage_params[:, 3:4])).clamp(0.75, 1.40),
+            "sparse_gate_bias": 0.12 * torch.tanh(stage_params[:, 4:5]),
+            "expert_logit_bias": 0.28 * torch.tanh(stage_params[:, 5 : 5 + self.num_sparse_experts]),
+        }
+
+
 class ProgressiveAdaptiveSparseKernelSRNet(nn.Module):
     def __init__(
         self,
@@ -37,6 +82,8 @@ class ProgressiveAdaptiveSparseKernelSRNet(nn.Module):
         base_support_scale: float = 1.1,
         share_stage_weights: bool = False,
         clamp_intermediate: bool = True,
+        enable_stage_adapters: bool = True,
+        stage_adapter_dim: int = 16,
     ) -> None:
         super().__init__()
         if upscale not in {2, 4}:
@@ -45,6 +92,7 @@ class ProgressiveAdaptiveSparseKernelSRNet(nn.Module):
         self.upscale = upscale
         self.share_stage_weights = bool(share_stage_weights)
         self.clamp_intermediate = bool(clamp_intermediate)
+        self.enable_stage_adapters = bool(enable_stage_adapters)
 
         stage_kwargs = {
             "in_channels": in_channels,
@@ -77,6 +125,12 @@ class ProgressiveAdaptiveSparseKernelSRNet(nn.Module):
             self.stage2_model = self.stage1_model if self.share_stage_weights else AdaptiveSparseKernelSRNet(**stage_kwargs)
         else:
             self.stage2_model = None
+        self.stage_adapter = ProgressiveStageAdapter(
+            num_stages=1 if upscale == 2 else 2,
+            num_sparse_experts=num_sparse_experts,
+            adapter_dim=stage_adapter_dim,
+            enabled=enable_stage_adapters,
+        )
 
     def remap_checkpoint_state_dict(self, state_dict: dict[str, Any]) -> dict[str, Any]:
         if not state_dict:
@@ -115,9 +169,16 @@ class ProgressiveAdaptiveSparseKernelSRNet(nn.Module):
         model: AdaptiveSparseKernelSRNet,
         x: torch.Tensor,
         stage_kwargs: dict[str, Any],
+        stage_index: int,
         return_details: bool,
     ):
-        return model(x, return_details=return_details, **stage_kwargs)
+        stage_context = self.stage_adapter(
+            stage_index=stage_index,
+            batch_size=x.size(0),
+            device=x.device,
+            dtype=x.dtype,
+        )
+        return model(x, return_details=return_details, stage_context=stage_context, **stage_kwargs)
 
     def _maybe_clamp(self, x: torch.Tensor) -> torch.Tensor:
         return x.clamp(0.0, 1.0) if self.clamp_intermediate else x
@@ -143,23 +204,38 @@ class ProgressiveAdaptiveSparseKernelSRNet(nn.Module):
         }
 
         if self.upscale == 2 or self.stage2_model is None:
-            return self._run_stage(self.stage1_model, x, stage_kwargs, return_details)
+            return self._run_stage(self.stage1_model, x, stage_kwargs, stage_index=0, return_details=return_details)
 
         if not return_details:
-            stage1_prediction = self._run_stage(self.stage1_model, x, stage_kwargs, False)
+            stage1_prediction = self._run_stage(self.stage1_model, x, stage_kwargs, stage_index=0, return_details=False)
             stage1_prediction = self._maybe_clamp(stage1_prediction)
-            return self._run_stage(self.stage2_model, stage1_prediction, stage_kwargs, False)
+            return self._run_stage(self.stage2_model, stage1_prediction, stage_kwargs, stage_index=1, return_details=False)
 
-        stage1_prediction, stage1_details = self._run_stage(self.stage1_model, x, stage_kwargs, True)
+        stage1_prediction, stage1_details = self._run_stage(
+            self.stage1_model,
+            x,
+            stage_kwargs,
+            stage_index=0,
+            return_details=True,
+        )
         stage1_prediction = self._maybe_clamp(stage1_prediction)
-        output, stage2_details = self._run_stage(self.stage2_model, stage1_prediction, stage_kwargs, True)
+        output, stage2_details = self._run_stage(
+            self.stage2_model,
+            stage1_prediction,
+            stage_kwargs,
+            stage_index=1,
+            return_details=True,
+        )
 
         details: dict[str, Any] = {
             "progressive": True,
             "share_stage_weights": self.share_stage_weights,
+            "enable_stage_adapters": self.enable_stage_adapters,
             "stage1_prediction": stage1_prediction,
             "stage1_details": stage1_details,
             "stage2_details": stage2_details,
+            "stage1_context": stage1_details.get("stage_context") if isinstance(stage1_details, dict) else None,
+            "stage2_context": stage2_details.get("stage_context") if isinstance(stage2_details, dict) else None,
             "weights": stage2_details.get("weights"),
             "adaptive_weights": stage2_details.get("adaptive_weights"),
             "fixed_weights": stage2_details.get("fixed_weights"),

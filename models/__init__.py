@@ -80,6 +80,8 @@ def build_model(
             base_support_scale=config.get("base_support_scale", 1.1),
             share_stage_weights=config.get("share_stage_weights", False),
             clamp_intermediate=config.get("clamp_intermediate", True),
+            enable_stage_adapters=config.get("enable_stage_adapters", True),
+            stage_adapter_dim=config.get("stage_adapter_dim", 16),
         )
     model_cls = TunnelAdaptiveSRNet if name == "TunnelAdaptiveSRNet" else ProgressiveKernelSRNet
     return model_cls(

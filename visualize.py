@@ -203,6 +203,13 @@ def _save_stage_visuals(
         _save_map_bundle(name, array, base_rgb, stage_dir, overlay_alpha)
 
     sparse_profile = _extract_center_sparse_profile(details)
+    stage_context = details.get("stage_context")
+    serialized_stage_context = None
+    if isinstance(stage_context, dict):
+        serialized_stage_context = {}
+        for key, value in stage_context.items():
+            if isinstance(value, torch.Tensor):
+                serialized_stage_context[key] = value[0].detach().cpu().tolist()
     report = {
         "available": True,
         "stage_name": stage_name,
@@ -210,6 +217,7 @@ def _save_stage_visuals(
         "scene_scores": details.get("scene_scores")[0].detach().cpu().tolist() if isinstance(details.get("scene_scores"), torch.Tensor) else None,
         "task_coefficients": details.get("task_coefficients")[0].detach().cpu().tolist() if isinstance(details.get("task_coefficients"), torch.Tensor) else None,
         "environment_gain": details.get("environment_gain")[0].detach().cpu().tolist() if isinstance(details.get("environment_gain"), torch.Tensor) else None,
+        "stage_context": serialized_stage_context,
         "center_sparse_profile": sparse_profile,
     }
     with (stage_dir / "stage_report.json").open("w", encoding="utf-8") as handle:
