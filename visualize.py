@@ -3,18 +3,19 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
 import torch
 
 from models import build_model
-from utils import ensure_dir, load_checkpoint, load_config, save_image
+from utils import ensure_dir, load_checkpoint, load_config, save_image, tensor_to_image
 from utils.image_utils import list_image_files, load_image, numpy_to_tensor
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Visualize intermediate reconstruction weights and routing maps.")
+    parser = argparse.ArgumentParser(description="Visualize progressive ASRF stage1/stage2 internals and routing maps.")
     parser.add_argument("--config", type=str, required=True, help="Path to YAML config.")
     parser.add_argument("--checkpoint", type=str, required=True, help="Checkpoint path.")
     parser.add_argument("--input", type=str, required=True, help="Input image or directory.")
@@ -39,6 +40,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--env_strength", type=float, default=-1.0, help="Optional environment adaptation strength override.")
     parser.add_argument("--max_images", type=int, default=8, help="Maximum number of images to visualize from a directory.")
     parser.add_argument("--overlay_alpha", type=float, default=0.45, help="Heatmap overlay alpha.")
+    parser.add_argument("--prefer_ema", action="store_true", help="Prefer EMA weights when available.")
     return parser.parse_args()
 
 
@@ -60,13 +62,18 @@ def _normalize_map(array: np.ndarray) -> np.ndarray:
 def _to_heatmap_rgb(array: np.ndarray) -> np.ndarray:
     normalized = (_normalize_map(array) * 255.0).round().astype(np.uint8)
     heatmap_bgr = cv2.applyColorMap(normalized, cv2.COLORMAP_TURBO)
-    heatmap_rgb = cv2.cvtColor(heatmap_bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-    return heatmap_rgb
+    return cv2.cvtColor(heatmap_bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+
+
+def _resize_rgb(image: np.ndarray, size_hw: tuple[int, int]) -> np.ndarray:
+    height, width = size_hw
+    return cv2.resize(image.astype(np.float32), (width, height), interpolation=cv2.INTER_CUBIC)
 
 
 def _save_map_bundle(name: str, array: np.ndarray, base_rgb: np.ndarray, output_dir: Path, overlay_alpha: float) -> None:
+    resized_base = _resize_rgb(base_rgb, array.shape[:2])
     heatmap_rgb = _to_heatmap_rgb(array)
-    overlay = np.clip((1.0 - overlay_alpha) * base_rgb + overlay_alpha * heatmap_rgb, 0.0, 1.0)
+    overlay = np.clip((1.0 - overlay_alpha) * resized_base + overlay_alpha * heatmap_rgb, 0.0, 1.0)
     save_image(_normalize_map(array), output_dir / f"{name}_gray.png")
     save_image(heatmap_rgb, output_dir / f"{name}_heatmap.png")
     save_image(overlay, output_dir / f"{name}_overlay.png")
@@ -82,22 +89,68 @@ def _aggregate_weight_strength(weight_tensor: torch.Tensor | None) -> np.ndarray
 def _aggregate_gate(gate_tensor: torch.Tensor | None) -> np.ndarray | None:
     if gate_tensor is None:
         return None
-    gate = gate_tensor.detach().mean(dim=1)
-    return gate[0].cpu().numpy()
+    if gate_tensor.ndim == 5:
+        gate = gate_tensor.detach().mean(dim=1)
+        return gate[0].cpu().numpy()
+    if gate_tensor.ndim == 4:
+        gate = gate_tensor.detach().mean(dim=1)
+        return gate[0].cpu().numpy()
+    return None
 
 
-def _extract_center_kernel(weight_tensor: torch.Tensor | None) -> list[list[float]] | None:
-    if weight_tensor is None:
+def _aggregate_offset_magnitude(offset_tensor: torch.Tensor | None) -> np.ndarray | None:
+    if offset_tensor is None:
         return None
-    tensor = weight_tensor.detach().cpu()
-    _, _, subpixels, height, width = tensor.shape
+    magnitude = torch.sqrt(offset_tensor.detach().pow(2).sum(dim=3).clamp_min(1e-8))
+    magnitude = magnitude.mean(dim=(1, 2))
+    return magnitude[0].cpu().numpy()
+
+
+def _aggregate_support_map(support_tensor: torch.Tensor | None) -> np.ndarray | None:
+    if support_tensor is None:
+        return None
+    support = support_tensor.detach().mean(dim=(1, 2))
+    return support[0].cpu().numpy()
+
+
+def _aggregate_expert_focus(expert_gates: torch.Tensor | None, expert_index: int | None = None) -> np.ndarray | None:
+    if expert_gates is None:
+        return None
+    gates = expert_gates.detach()
+    if expert_index is None:
+        focus = gates.max(dim=2).values.mean(dim=1)
+    else:
+        if expert_index >= gates.size(2):
+            return None
+        focus = gates[:, :, expert_index].mean(dim=1)
+    return focus[0].cpu().numpy()
+
+
+def _extract_center_sparse_profile(details: dict[str, Any]) -> dict[str, Any] | None:
+    expert_gates = details.get("expert_gates")
+    sample_offsets = details.get("sample_offsets")
+    if not isinstance(expert_gates, torch.Tensor) or not isinstance(sample_offsets, torch.Tensor):
+        return None
+
+    expert_gates = expert_gates.detach().cpu()
+    sample_offsets = sample_offsets.detach().cpu()
+    _, subpixels, _, height, width = expert_gates.shape
     center_h = height // 2
     center_w = width // 2
-    kernel = tensor[0, :, :, center_h, center_w].mean(dim=1).view(4, 4)
-    return [[float(value) for value in row] for row in kernel]
+
+    center_experts = expert_gates[0, :, :, center_h, center_w].mean(dim=0)
+    center_offsets = sample_offsets[0, :, :, :, center_h, center_w].mean(dim=0)
+    offset_magnitudes = torch.sqrt(center_offsets.pow(2).sum(dim=1))
+
+    return {
+        "expert_distribution": [float(value) for value in center_experts],
+        "mean_offsets": [[float(v) for v in row] for row in center_offsets],
+        "offset_magnitudes": [float(v) for v in offset_magnitudes],
+        "subpixels": int(subpixels),
+    }
 
 
-def _build_forward_kwargs(config: dict) -> dict:
+def _build_forward_kwargs(config: dict[str, Any]) -> dict[str, Any]:
     return {
         "task_mode": config["model"].get("default_task_mode", None),
         "sr_strength": config["model"].get("sr_strength", None),
@@ -105,6 +158,74 @@ def _build_forward_kwargs(config: dict) -> dict:
         "denoise_strength": config["model"].get("denoise_strength", None),
         "env_strength": config["model"].get("env_strength", None),
     }
+
+
+def _detail_map_array(details: dict[str, Any], key: str) -> np.ndarray | None:
+    tensor = details.get(key)
+    if not isinstance(tensor, torch.Tensor):
+        return None
+    if tensor.ndim >= 4:
+        return tensor[0, 0].detach().cpu().numpy()
+    return None
+
+
+def _save_stage_visuals(
+    stage_name: str,
+    details: dict[str, Any] | None,
+    base_rgb: np.ndarray,
+    output_dir: Path,
+    overlay_alpha: float,
+) -> dict[str, Any]:
+    if not isinstance(details, dict):
+        return {"available": False}
+
+    stage_dir = ensure_dir(output_dir / stage_name)
+    maps: dict[str, np.ndarray | None] = {
+        "detail_prior": _detail_map_array(details, "detail_prior"),
+        "denoise_prior": _detail_map_array(details, "denoise_prior"),
+        "blend_map": _aggregate_gate(details.get("blend_map")),
+        "complexity_prior": _aggregate_gate(details.get("complexity_prior")),
+        "learned_gate": _aggregate_gate(details.get("learned_gate")),
+        "sparse_gate_hr": _aggregate_gate(details.get("sparse_gate_hr")),
+        "offset_magnitude": _aggregate_offset_magnitude(details.get("sample_offsets")),
+        "support_scale": _aggregate_support_map(details.get("support_scale")),
+        "anisotropy": _aggregate_support_map(details.get("anisotropy")),
+        "expert_focus": _aggregate_expert_focus(details.get("expert_gates")),
+    }
+    expert_gates = details.get("expert_gates")
+    if isinstance(expert_gates, torch.Tensor) and expert_gates.size(2) >= 5:
+        maps["structure_expert_focus"] = _aggregate_expert_focus(expert_gates, expert_index=4)
+
+    for name, array in maps.items():
+        if array is None:
+            continue
+        _save_map_bundle(name, array, base_rgb, stage_dir, overlay_alpha)
+
+    sparse_profile = _extract_center_sparse_profile(details)
+    report = {
+        "available": True,
+        "environment_stats": details.get("environment_stats")[0].detach().cpu().tolist() if isinstance(details.get("environment_stats"), torch.Tensor) else None,
+        "scene_scores": details.get("scene_scores")[0].detach().cpu().tolist() if isinstance(details.get("scene_scores"), torch.Tensor) else None,
+        "task_coefficients": details.get("task_coefficients")[0].detach().cpu().tolist() if isinstance(details.get("task_coefficients"), torch.Tensor) else None,
+        "environment_gain": details.get("environment_gain")[0].detach().cpu().tolist() if isinstance(details.get("environment_gain"), torch.Tensor) else None,
+        "center_sparse_profile": sparse_profile,
+    }
+    with (stage_dir / "stage_report.json").open("w", encoding="utf-8") as handle:
+        json.dump(report, handle, indent=2, ensure_ascii=False)
+    return report
+
+
+def _build_progressive_board(
+    input_lr: np.ndarray,
+    stage1_prediction: np.ndarray | None,
+    output_sr: np.ndarray,
+) -> np.ndarray:
+    final_h, final_w = output_sr.shape[:2]
+    panels = [_resize_rgb(input_lr, (final_h, final_w))]
+    if stage1_prediction is not None:
+        panels.append(_resize_rgb(stage1_prediction, (final_h, final_w)))
+    panels.append(output_sr.astype(np.float32))
+    return np.concatenate(panels, axis=1)
 
 
 @torch.no_grad()
@@ -134,7 +255,7 @@ def main() -> None:
     output_dir = ensure_dir(args.output_dir)
 
     model = build_model(config["model"]).to(device)
-    load_checkpoint(model, args.checkpoint, strict=True)
+    load_checkpoint(model, args.checkpoint, strict=True, prefer_ema=args.prefer_ema)
     model.eval()
 
     forward_kwargs = _build_forward_kwargs(config)
@@ -144,47 +265,60 @@ def main() -> None:
         raise FileNotFoundError(f"No images found in {input_path}")
 
     for image_file in image_files[: max(1, args.max_images)]:
-        image = load_image(image_file)
-        base_rgb = image.astype(np.float32)
+        image = load_image(image_file).astype(np.float32)
         tensor = numpy_to_tensor(image).unsqueeze(0).to(device)
         restored, details = model(tensor, return_details=True, **forward_kwargs)
 
         image_output_dir = ensure_dir(output_dir / image_file.stem)
-        save_image(base_rgb, image_output_dir / "input_lr.png")
-        save_image(restored, image_output_dir / "restored_sr.png")
+        restored_rgb = tensor_to_image(restored)
+        save_image(image, image_output_dir / "input_lr.png")
+        save_image(restored_rgb, image_output_dir / "restored_sr.png")
 
-        maps: dict[str, np.ndarray | None] = {
-            "detail_prior": details["detail_prior"][0, 0].detach().cpu().numpy() if details["detail_prior"] is not None else None,
-            "denoise_prior": details["denoise_prior"][0, 0].detach().cpu().numpy() if details["denoise_prior"] is not None else None,
-            "sr_residual_strength": _aggregate_weight_strength(details["sr_residual_weights"]),
-            "sharpen_residual_strength": _aggregate_weight_strength(details["sharpen_residual_weights"]),
-            "denoise_residual_strength": _aggregate_weight_strength(details["denoise_residual_weights"]),
-            "complexity_prior": _aggregate_gate(details["complexity_prior"]),
-            "learned_gate": _aggregate_gate(details["learned_gate"]),
-            "blend_map": _aggregate_gate(details["blend_map"]),
+        stage1_prediction_tensor = details.get("stage1_prediction")
+        stage1_rgb = tensor_to_image(stage1_prediction_tensor) if isinstance(stage1_prediction_tensor, torch.Tensor) else None
+        if stage1_rgb is not None:
+            save_image(stage1_rgb, image_output_dir / "stage1_prediction.png")
+
+        if bool(details.get("progressive", False)):
+            board = _build_progressive_board(image, stage1_rgb, restored_rgb)
+            save_image(board, image_output_dir / "stage_progression_board.png")
+
+        top_level_maps: dict[str, np.ndarray | None] = {
+            "final_blend_map": _aggregate_gate(details.get("blend_map")),
+            "final_complexity_prior": _aggregate_gate(details.get("complexity_prior")),
+            "final_learned_gate": _aggregate_gate(details.get("learned_gate")),
         }
-
-        for name, array in maps.items():
+        for name, array in top_level_maps.items():
             if array is None:
                 continue
-            _save_map_bundle(name, array, base_rgb, image_output_dir, overlay_alpha=float(args.overlay_alpha))
+            _save_map_bundle(name, array, image, image_output_dir, overlay_alpha=float(args.overlay_alpha))
+
+        stage1_report = _save_stage_visuals(
+            "stage1",
+            details.get("stage1_details") if bool(details.get("progressive", False)) else details,
+            image,
+            image_output_dir,
+            overlay_alpha=float(args.overlay_alpha),
+        )
+        stage2_base = stage1_rgb if stage1_rgb is not None else image
+        stage2_details = details.get("stage2_details") if bool(details.get("progressive", False)) else details
+        stage2_report = _save_stage_visuals(
+            "stage2" if bool(details.get("progressive", False)) else "single_stage",
+            stage2_details,
+            stage2_base,
+            image_output_dir,
+            overlay_alpha=float(args.overlay_alpha),
+        )
 
         report = {
             "input": str(image_file),
             "checkpoint": str(args.checkpoint),
-            "ablation_mode": details["ablation_mode"],
-            "task_mode": details["task_mode"],
-            "environment_stats": details["environment_stats"][0].detach().cpu().tolist() if details["environment_stats"] is not None else None,
-            "scene_scores": details["scene_scores"][0].detach().cpu().tolist() if details["scene_scores"] is not None else None,
-            "task_coefficients": details["task_coefficients"][0].detach().cpu().tolist() if details["task_coefficients"] is not None else None,
-            "environment_gain": details["environment_gain"][0].detach().cpu().tolist() if details["environment_gain"] is not None else None,
-            "center_kernels": {
-                "fixed": _extract_center_kernel(details["fixed_weights"]),
-                "combined": _extract_center_kernel(details["weights"]),
-                "sr_residual": _extract_center_kernel(details["sr_residual_weights"]),
-                "sharpen_residual": _extract_center_kernel(details["sharpen_residual_weights"]),
-                "denoise_residual": _extract_center_kernel(details["denoise_residual_weights"]),
-            },
+            "progressive": bool(details.get("progressive", False)),
+            "share_stage_weights": bool(details.get("share_stage_weights", False)),
+            "task_mode": details.get("task_mode"),
+            "active_mode": details.get("active_mode"),
+            "stage1": stage1_report,
+            "stage2": stage2_report,
         }
         with (image_output_dir / "visualization_report.json").open("w", encoding="utf-8") as handle:
             json.dump(report, handle, indent=2, ensure_ascii=False)
