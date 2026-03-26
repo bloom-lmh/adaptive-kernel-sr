@@ -746,6 +746,76 @@ class ASRFModelTests(unittest.TestCase):
             rtol=1e-4,
         )
 
+    def test_progressive_asrf_supports_x4_and_exposes_stage_details(self) -> None:
+        model = build_model(
+            {
+                "name": "ProgressiveAdaptiveSparseKernelSRNet",
+                "in_channels": 3,
+                "out_channels": 3,
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 4,
+                "ablation_mode": "weight_predictor",
+                "default_task_mode": "sr_only",
+                "enable_sharpen_head": False,
+                "enable_denoise_head": False,
+                "num_support_points": 8,
+                "num_sparse_experts": 5,
+                "share_stage_weights": False,
+            }
+        )
+        output, details = model(torch.rand(1, 3, 8, 8), return_details=True)
+        self.assertEqual(output.shape, (1, 3, 32, 32))
+        self.assertTrue(details["progressive"])
+        self.assertEqual(details["stage1_prediction"].shape, (1, 3, 16, 16))
+        self.assertIn("stage1_details", details)
+        self.assertIn("stage2_details", details)
+        self.assertEqual(details["expert_gates"].shape, (1, 4, 5, 16, 16))
+
+    def test_progressive_asrf_can_load_single_stage_checkpoint(self) -> None:
+        single_stage = build_model(
+            {
+                "name": "AdaptiveSparseKernelSRNet",
+                "in_channels": 3,
+                "out_channels": 3,
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 2,
+                "ablation_mode": "weight_predictor",
+                "default_task_mode": "sr_only",
+                "enable_sharpen_head": False,
+                "enable_denoise_head": False,
+                "num_support_points": 8,
+                "num_sparse_experts": 4,
+            }
+        )
+        progressive = build_model(
+            {
+                "name": "ProgressiveAdaptiveSparseKernelSRNet",
+                "in_channels": 3,
+                "out_channels": 3,
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 4,
+                "ablation_mode": "weight_predictor",
+                "default_task_mode": "sr_only",
+                "enable_sharpen_head": False,
+                "enable_denoise_head": False,
+                "num_support_points": 8,
+                "num_sparse_experts": 4,
+                "share_stage_weights": False,
+            }
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            checkpoint_path = Path(temp_dir) / "single_stage_asrf_to_progressive.pth"
+            save_checkpoint({"model": single_stage.state_dict()}, checkpoint_path)
+            checkpoint = load_checkpoint(progressive, checkpoint_path, strict=False)
+        self.assertIn("stage1_model.asrf_head.body.0.weight", checkpoint.get("loaded_keys", []))
+        self.assertIn("stage2_model.asrf_head.body.0.weight", checkpoint.get("loaded_keys", []))
+
 
 if __name__ == "__main__":
     unittest.main()
