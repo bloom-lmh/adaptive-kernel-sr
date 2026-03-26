@@ -16,8 +16,8 @@ from models.blocks import BasisDirectionalWeightHead
 from models.reconstruction import DifferentiableBicubicReconstructionLayer
 from models.sparse_reconstruction import DifferentiableSparseReconstructionLayer
 from losses import build_distillation_loss, build_loss
-from datasets.paired_image_dataset import _canonical_pair_key, _estimate_patch_difficulty
-from utils import count_parameters, load_checkpoint, save_checkpoint
+from datasets.paired_image_dataset import OnTheFlyTunnelDataset, _canonical_pair_key, _estimate_patch_difficulty
+from utils import count_parameters, load_checkpoint, save_checkpoint, save_image
 from utils.tta import apply_x8_transform, forward_x8_self_ensemble, invert_x8_transform
 from utils.training import apply_train_stage_config, configure_model_trainable_modules
 
@@ -107,14 +107,17 @@ class DistillationLossTests(unittest.TestCase):
                 "y_ssim_weight": 0.15,
                 "edge_weight": 0.05,
                 "contrast_weight": 0.08,
+                "directional_weight": 0.04,
             }
         )
         prediction = torch.rand(1, 3, 16, 16)
         loss_dict = criterion(prediction, prediction)
         self.assertIn("y_ssim_loss", loss_dict)
         self.assertIn("contrast_loss", loss_dict)
+        self.assertIn("directional_loss", loss_dict)
         torch.testing.assert_close(loss_dict["y_ssim_loss"], torch.tensor(0.0), atol=1e-6, rtol=1e-6)
         torch.testing.assert_close(loss_dict["contrast_loss"], torch.tensor(0.0), atol=1e-6, rtol=1e-6)
+        torch.testing.assert_close(loss_dict["directional_loss"], torch.tensor(0.0), atol=1e-5, rtol=1e-5)
 
 
 class HardMiningTests(unittest.TestCase):
@@ -124,6 +127,44 @@ class HardMiningTests(unittest.TestCase):
         striped[:, ::2, :] = 1.0
         striped[:, 1::2, :] = 0.0
         self.assertGreater(_estimate_patch_difficulty(striped), _estimate_patch_difficulty(flat))
+
+    def test_patch_difficulty_supports_structure_weighting(self) -> None:
+        flat = torch.full((32, 32, 3), 0.5, dtype=torch.float32).numpy()
+        line_art = flat.copy()
+        line_art[::3, :, :] = 1.0
+        boosted = _estimate_patch_difficulty(
+            line_art,
+            {"structure_weight": 1.5, "directionality_weight": 0.7},
+        )
+        baseline = _estimate_patch_difficulty(flat)
+        self.assertGreater(boosted, baseline)
+
+    def test_dataset_source_repeat_map_oversamples_target_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            df2k_dir = root / "df2k"
+            urban_dir = root / "urban"
+            df2k_dir.mkdir(parents=True, exist_ok=True)
+            urban_dir.mkdir(parents=True, exist_ok=True)
+
+            save_image(torch.rand(3, 24, 24), df2k_dir / "df2k.png")
+            save_image(torch.rand(3, 24, 24), urban_dir / "urban.png")
+
+            dataset = OnTheFlyTunnelDataset(
+                hr_dirs=[str(df2k_dir), str(urban_dir)],
+                patch_size=16,
+                scale=4,
+                repeat=1,
+                augment=False,
+                degradation_preset="bicubic",
+                source_repeat_map={str(urban_dir): 3},
+            )
+
+            self.assertEqual(len(dataset.files), 4)
+            df2k_count = sum(1 for path in dataset.files if path.parent == df2k_dir)
+            urban_count = sum(1 for path in dataset.files if path.parent == urban_dir)
+            self.assertEqual(df2k_count, 1)
+            self.assertEqual(urban_count, 3)
 
     def test_canonical_pair_key_strips_scale_suffix(self) -> None:
         self.assertEqual(_canonical_pair_key("baboonx4", 4), "baboon")
@@ -674,6 +715,36 @@ class ASRFModelTests(unittest.TestCase):
         self.assertEqual(output.shape, (1, 3, 16, 16))
         self.assertEqual(details["active_mode"], "fixed_bicubic")
         self.assertIsNone(details["sample_offsets"])
+
+    def test_asrf_supports_optional_fifth_structure_expert(self) -> None:
+        model = build_model(
+            {
+                "name": "AdaptiveSparseKernelSRNet",
+                "in_channels": 3,
+                "out_channels": 3,
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 4,
+                "ablation_mode": "weight_predictor",
+                "default_task_mode": "sr_only",
+                "enable_sharpen_head": False,
+                "enable_denoise_head": False,
+                "num_support_points": 8,
+                "num_sparse_experts": 5,
+                "max_sparse_offset": 0.85,
+                "base_support_scale": 1.15,
+            }
+        )
+        output, details = model(torch.rand(1, 3, 8, 8), return_details=True)
+        self.assertEqual(output.shape, (1, 3, 32, 32))
+        self.assertEqual(details["expert_gates"].shape, (1, 16, 5, 8, 8))
+        torch.testing.assert_close(
+            details["expert_gates"].sum(dim=2),
+            torch.ones(1, 16, 8, 8),
+            atol=1e-4,
+            rtol=1e-4,
+        )
 
 
 if __name__ == "__main__":

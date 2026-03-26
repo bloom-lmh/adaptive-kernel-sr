@@ -34,7 +34,8 @@ def _crop_with_coordinates(image: np.ndarray, crop_size: int, top: int, left: in
     return image[top : top + crop_size, left : left + crop_size, :]
 
 
-def _estimate_patch_difficulty(image: np.ndarray) -> float:
+def _estimate_patch_difficulty(image: np.ndarray, hard_mining_cfg: dict | None = None) -> float:
+    hard_mining_cfg = hard_mining_cfg or {}
     if image.ndim == 3 and image.shape[2] == 3:
         luma = cv2.cvtColor((image * 255.0).astype(np.uint8), cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
     else:
@@ -42,10 +43,32 @@ def _estimate_patch_difficulty(image: np.ndarray) -> float:
     grad_x = cv2.Sobel(luma, cv2.CV_32F, 1, 0, ksize=3)
     grad_y = cv2.Sobel(luma, cv2.CV_32F, 0, 1, ksize=3)
     laplacian = cv2.Laplacian(luma, cv2.CV_32F, ksize=3)
+
+    # Structure coherence helps prioritize long edges, repeated facades, and manga strokes.
+    jxx = cv2.GaussianBlur(grad_x * grad_x, (5, 5), 0)
+    jyy = cv2.GaussianBlur(grad_y * grad_y, (5, 5), 0)
+    jxy = cv2.GaussianBlur(grad_x * grad_y, (5, 5), 0)
+    coherence = np.sqrt((jxx - jyy) ** 2 + 4.0 * jxy * jxy) / (jxx + jyy + 1e-6)
+
     gradient_energy = np.mean(np.sqrt(grad_x * grad_x + grad_y * grad_y))
     laplacian_energy = np.mean(np.abs(laplacian))
     local_contrast = float(luma.std())
-    return float(gradient_energy + 0.5 * laplacian_energy + 0.25 * local_contrast)
+    structure_energy = float(np.mean(coherence) * gradient_energy)
+    directional_peak = float(np.mean(np.maximum(np.abs(grad_x), np.abs(grad_y))))
+
+    gradient_weight = float(hard_mining_cfg.get("gradient_weight", 1.0))
+    laplacian_weight = float(hard_mining_cfg.get("laplacian_weight", 0.5))
+    contrast_weight = float(hard_mining_cfg.get("contrast_weight", 0.25))
+    structure_weight = float(hard_mining_cfg.get("structure_weight", 0.9))
+    directionality_weight = float(hard_mining_cfg.get("directionality_weight", 0.35))
+
+    return float(
+        gradient_weight * gradient_energy
+        + laplacian_weight * laplacian_energy
+        + contrast_weight * local_contrast
+        + structure_weight * structure_energy
+        + directionality_weight * directional_peak
+    )
 
 
 def _hard_mining_crop(image: np.ndarray, crop_size: int, rng: random.Random, hard_mining_cfg: dict | None) -> np.ndarray:
@@ -65,7 +88,7 @@ def _hard_mining_crop(image: np.ndarray, crop_size: int, rng: random.Random, har
         top = rng.randint(0, height - crop_size)
         left = rng.randint(0, width - crop_size)
         patch = _crop_with_coordinates(image, crop_size, top, left)
-        score = _estimate_patch_difficulty(patch)
+        score = _estimate_patch_difficulty(patch, hard_mining_cfg)
         if score > best_score:
             best_score = score
             best_patch = patch
@@ -98,6 +121,21 @@ def _canonical_pair_key(stem: str, scale: int) -> str:
     return stem
 
 
+def _resolve_source_repeat(source_path: str | Path, source_repeat_map: dict | None) -> int:
+    if not source_repeat_map:
+        return 1
+    path = Path(source_path)
+    candidates = {
+        str(path),
+        path.as_posix(),
+        path.name,
+    }
+    for key, value in source_repeat_map.items():
+        if str(key) in candidates:
+            return max(1, int(value))
+    return 1
+
+
 class OnTheFlyTunnelDataset(Dataset):
     def __init__(
         self,
@@ -109,8 +147,15 @@ class OnTheFlyTunnelDataset(Dataset):
         degradation_preset: str = "tunnel",
         degradation_cfg: dict | None = None,
         hard_mining_cfg: dict | None = None,
+        source_repeat_map: dict | None = None,
     ) -> None:
-        self.files = list_image_files(hr_dirs)
+        self.files: list[Path] = []
+        for hr_dir in hr_dirs:
+            source_files = list_image_files([hr_dir])
+            if not source_files:
+                continue
+            source_repeat = _resolve_source_repeat(hr_dir, source_repeat_map)
+            self.files.extend(source_files * source_repeat)
         if not self.files:
             raise FileNotFoundError(f"No HR images found in: {hr_dirs}")
         self.patch_size = patch_size

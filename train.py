@@ -101,6 +101,7 @@ def build_dataloaders(config: dict[str, Any], device: torch.device) -> tuple[Dat
         degradation_preset=data_cfg.get("train_degradation_preset", "tunnel"),
         degradation_cfg=data_cfg.get("train_degradation", {}),
         hard_mining_cfg=data_cfg.get("hard_mining"),
+        source_repeat_map=data_cfg.get("source_repeat_map"),
     )
     pin_memory = device.type == "cuda"
     train_loader = DataLoader(

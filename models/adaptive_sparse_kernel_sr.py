@@ -77,8 +77,8 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             raise ValueError(f"Unsupported ablation mode: {ablation_mode}")
         if default_task_mode not in SUPPORTED_TASK_MODES:
             raise ValueError(f"Unsupported task mode: {default_task_mode}")
-        if num_sparse_experts != 4:
-            raise ValueError("The first ASRF version expects exactly 4 sparse experts.")
+        if num_sparse_experts not in {4, 5}:
+            raise ValueError("ASRF currently supports 4 or 5 sparse experts.")
 
         self.in_channels = in_channels
         self.out_channels = out_channels
@@ -157,12 +157,18 @@ class AdaptiveSparseKernelSRNet(nn.Module):
 
         self.register_buffer(
             "anchor_bank",
-            build_sparse_expert_anchor_bank(num_support_points=num_support_points),
+            build_sparse_expert_anchor_bank(
+                num_support_points=num_support_points,
+                num_experts=num_sparse_experts,
+            ),
             persistent=False,
         )
         self.register_buffer(
             "anchor_weight_bank",
-            build_sparse_expert_weight_bank(num_support_points=num_support_points),
+            build_sparse_expert_weight_bank(
+                num_support_points=num_support_points,
+                num_experts=num_sparse_experts,
+            ),
             persistent=False,
         )
         self.register_buffer(
@@ -296,15 +302,23 @@ class AdaptiveSparseKernelSRNet(nn.Module):
         horizontal_prior = directional_priors[:, 0:1].unsqueeze(1)
         vertical_prior = directional_priors[:, 1:2].unsqueeze(1)
 
-        expert_bias = torch.cat(
-            [
-                task_coefficients[:, 2:3].view(batch_size, 1, 1, 1, 1) * denoise_map,
-                task_coefficients[:, 1:2].view(batch_size, 1, 1, 1, 1) * detail_map * horizontal_prior,
-                task_coefficients[:, 1:2].view(batch_size, 1, 1, 1, 1) * detail_map * vertical_prior,
-                task_coefficients[:, 1:2].view(batch_size, 1, 1, 1, 1) * detail_map * diagonal_prior,
-            ],
-            dim=2,
-        ).expand(-1, subpixels, -1, -1, -1)
+        expert_bias_terms = [
+            task_coefficients[:, 2:3].view(batch_size, 1, 1, 1, 1) * denoise_map,
+            task_coefficients[:, 1:2].view(batch_size, 1, 1, 1, 1) * detail_map * horizontal_prior,
+            task_coefficients[:, 1:2].view(batch_size, 1, 1, 1, 1) * detail_map * vertical_prior,
+            task_coefficients[:, 1:2].view(batch_size, 1, 1, 1, 1) * detail_map * diagonal_prior,
+        ]
+        if self.num_sparse_experts >= 5:
+            dominant_direction = directional_priors.amax(dim=1, keepdim=True).unsqueeze(1)
+            line_prior = (detail_map * (0.65 * dominant_direction + 0.35 * diagonal_prior)).clamp(0.0, 1.0)
+            line_bias = (
+                1.15
+                * task_coefficients[:, 1:2].view(batch_size, 1, 1, 1, 1)
+                * line_prior
+                * (1.0 - 0.35 * denoise_map).clamp(0.0, 1.0)
+            )
+            expert_bias_terms.append(line_bias)
+        expert_bias = torch.cat(expert_bias_terms, dim=2).expand(-1, subpixels, -1, -1, -1)
         expert_logits = head_outputs["expert_logits"] + expert_bias
         expert_gates = torch.softmax(expert_logits, dim=2)
 

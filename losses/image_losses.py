@@ -98,6 +98,34 @@ class LocalContrastLoss(nn.Module):
         return F.l1_loss(pred_std, target_std)
 
 
+class DirectionalStructureLoss(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        kernel_x = torch.tensor([[1.0, 0.0, -1.0], [2.0, 0.0, -2.0], [1.0, 0.0, -1.0]]) / 8.0
+        kernel_y = torch.tensor([[1.0, 2.0, 1.0], [0.0, 0.0, 0.0], [-1.0, -2.0, -1.0]]) / 8.0
+        self.register_buffer("kernel_x", kernel_x.view(1, 1, 3, 3))
+        self.register_buffer("kernel_y", kernel_y.view(1, 1, 3, 3))
+
+    def forward(self, prediction: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        pred_y = rgb_to_y_metric(prediction)
+        target_y = rgb_to_y_metric(target)
+        pred_grad_x = F.conv2d(pred_y, self.kernel_x, padding=1)
+        pred_grad_y = F.conv2d(pred_y, self.kernel_y, padding=1)
+        target_grad_x = F.conv2d(target_y, self.kernel_x, padding=1)
+        target_grad_y = F.conv2d(target_y, self.kernel_y, padding=1)
+
+        pred_mag = torch.sqrt(pred_grad_x.pow(2) + pred_grad_y.pow(2) + 1e-6)
+        target_mag = torch.sqrt(target_grad_x.pow(2) + target_grad_y.pow(2) + 1e-6)
+        pred_dir = torch.cat([pred_grad_x, pred_grad_y], dim=1) / pred_mag.clamp_min(1e-4)
+        target_dir = torch.cat([target_grad_x, target_grad_y], dim=1) / target_mag.clamp_min(1e-4)
+        cosine = (pred_dir * target_dir).sum(dim=1, keepdim=True).clamp(-1.0, 1.0)
+
+        # Weight orientation consistency by target edge strength to emphasize structural strokes.
+        direction_loss = ((1.0 - cosine) * target_mag).mean()
+        magnitude_loss = F.l1_loss(pred_mag, target_mag)
+        return 0.6 * magnitude_loss + 0.4 * direction_loss
+
+
 class CombinedLoss(nn.Module):
     def __init__(
         self,
@@ -107,6 +135,7 @@ class CombinedLoss(nn.Module):
         y_ssim_weight: float = 0.0,
         edge_weight: float = 0.05,
         contrast_weight: float = 0.0,
+        directional_weight: float = 0.0,
         laplacian_weight: float = 0.0,
         frequency_weight: float = 0.0,
     ) -> None:
@@ -117,12 +146,14 @@ class CombinedLoss(nn.Module):
         self.y_ssim_weight = y_ssim_weight
         self.edge_weight = edge_weight
         self.contrast_weight = contrast_weight
+        self.directional_weight = directional_weight
         self.laplacian_weight = laplacian_weight
         self.frequency_weight = frequency_weight
         self.edge_loss = EdgeLoss()
         self.ssim_loss = SSIMLoss()
         self.y_ssim_loss = YSSIMLoss()
         self.local_contrast_loss = LocalContrastLoss()
+        self.directional_structure_loss = DirectionalStructureLoss()
         self.laplacian_loss = LaplacianLoss()
         self.frequency_loss = FrequencyLoss()
 
@@ -134,6 +165,7 @@ class CombinedLoss(nn.Module):
         y_ssim = self.y_ssim_loss(prediction, target)
         edge = self.edge_loss(prediction, target)
         contrast = self.local_contrast_loss(prediction, target)
+        directional = self.directional_structure_loss(prediction, target)
         laplacian = self.laplacian_loss(prediction, target)
         frequency = self.frequency_loss(prediction, target)
         total = (
@@ -143,6 +175,7 @@ class CombinedLoss(nn.Module):
             + self.y_ssim_weight * y_ssim
             + self.edge_weight * edge
             + self.contrast_weight * contrast
+            + self.directional_weight * directional
             + self.laplacian_weight * laplacian
             + self.frequency_weight * frequency
         )
@@ -154,6 +187,7 @@ class CombinedLoss(nn.Module):
             "y_ssim_loss": y_ssim.detach(),
             "edge_loss": edge.detach(),
             "contrast_loss": contrast.detach(),
+            "directional_loss": directional.detach(),
             "laplacian_loss": laplacian.detach(),
             "frequency_loss": frequency.detach(),
         }

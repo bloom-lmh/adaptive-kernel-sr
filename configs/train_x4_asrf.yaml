@@ -93,6 +93,7 @@ train:
         y_ssim_weight: 0.11
         edge_weight: 0.03
         contrast_weight: 0.05
+        directional_weight: 0.015
         laplacian_weight: 0.01
         frequency_weight: 0.00
       eval:
@@ -117,6 +118,8 @@ train:
           enabled: true
           candidate_patches: 10
           random_ratio: 0.10
+          structure_weight: 1.05
+          directionality_weight: 0.45
       train:
         epochs: 24
         lr: 0.00003
@@ -137,6 +140,7 @@ train:
         y_ssim_weight: 0.12
         edge_weight: 0.03
         contrast_weight: 0.05
+        directional_weight: 0.02
         laplacian_weight: 0.01
         frequency_weight: 0.00
       eval:
@@ -164,6 +168,8 @@ train:
           enabled: true
           candidate_patches: 10
           random_ratio: 0.05
+          structure_weight: 1.15
+          directionality_weight: 0.55
       train:
         epochs: 12
         lr: 0.000006
@@ -184,7 +190,69 @@ train:
         y_ssim_weight: 0.12
         edge_weight: 0.03
         contrast_weight: 0.05
+        directional_weight: 0.03
         laplacian_weight: 0.01
+        frequency_weight: 0.00
+      eval:
+        metric_space: y
+        best_metric: psnr
+        best_metric_mode: max
+        save_images: false
+      trainable_modules:
+        - head
+        - body
+        - body_tail
+        - asrf_head
+    benchmark_structure_push:
+      experiment_suffix: stage_benchmark_structure_push
+      model:
+        ablation_mode: weight_predictor
+        default_task_mode: sr_only
+        enable_sharpen_head: false
+        enable_denoise_head: false
+        env_strength: 0.0
+        num_sparse_experts: 5
+        max_sparse_offset: 1.00
+        base_support_scale: 1.20
+      data:
+        train_hr_dirs:
+          - data/DF2K/HR
+          - data/benchmark/Urban100/HR
+          - data/benchmark/Manga109/HR
+        source_repeat_map:
+          data/DF2K/HR: 1
+          data/benchmark/Urban100/HR: 6
+          data/benchmark/Manga109/HR: 10
+        patch_size: 320
+        train_repeat: 18
+        hard_mining:
+          enabled: true
+          candidate_patches: 12
+          random_ratio: 0.03
+          structure_weight: 1.35
+          directionality_weight: 0.70
+      train:
+        epochs: 16
+        lr: 0.000004
+        weight_decay: 0.00002
+        grad_clip: 0.05
+        batch_size: 6
+        resume_strict: false
+        resume_optimizer: false
+        resume_reset_epoch: true
+        resume_reset_best: true
+        ema:
+          enabled: true
+          decay: 0.9996
+      loss:
+        pixel_weight: 1.0
+        luma_weight: 0.52
+        ssim_weight: 0.06
+        y_ssim_weight: 0.13
+        edge_weight: 0.035
+        contrast_weight: 0.05
+        directional_weight: 0.05
+        laplacian_weight: 0.015
         frequency_weight: 0.00
       eval:
         metric_space: y
@@ -204,6 +272,7 @@ loss:
   y_ssim_weight: 0.11
   edge_weight: 0.03
   contrast_weight: 0.05
+  directional_weight: 0.0
   laplacian_weight: 0.01
   frequency_weight: 0.00
 

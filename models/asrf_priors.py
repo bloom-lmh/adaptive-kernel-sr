@@ -16,7 +16,12 @@ def _repeat_or_trim(points: torch.Tensor, target_points: int) -> torch.Tensor:
     return expanded[:target_points]
 
 
-def build_sparse_expert_anchor_bank(num_support_points: int = 8) -> torch.Tensor:
+def build_sparse_expert_anchor_bank(
+    num_support_points: int = 8,
+    num_experts: int = 4,
+) -> torch.Tensor:
+    if num_experts not in {4, 5}:
+        raise ValueError(f"ASRF currently supports 4 or 5 experts, got {num_experts}.")
     smooth = torch.tensor(
         [
             [-1.00, -1.00],
@@ -69,26 +74,49 @@ def build_sparse_expert_anchor_bank(num_support_points: int = 8) -> torch.Tensor
         ],
         dtype=torch.float32,
     )
+    line_art = torch.tensor(
+        [
+            [-1.60, 0.00],
+            [-1.10, 0.05],
+            [-0.55, -0.05],
+            [0.00, 0.00],
+            [0.55, 0.05],
+            [1.10, -0.05],
+            [1.60, 0.00],
+            [0.00, -0.70],
+        ],
+        dtype=torch.float32,
+    )
     banks = [
         _repeat_or_trim(smooth, num_support_points),
         _repeat_or_trim(horizontal, num_support_points),
         _repeat_or_trim(vertical, num_support_points),
         _repeat_or_trim(diagonal, num_support_points),
     ]
+    if num_experts >= 5:
+        banks.append(_repeat_or_trim(line_art, num_support_points))
     return torch.stack(banks, dim=0)
 
 
-def build_sparse_expert_weight_bank(num_support_points: int = 8) -> torch.Tensor:
+def build_sparse_expert_weight_bank(
+    num_support_points: int = 8,
+    num_experts: int = 4,
+) -> torch.Tensor:
+    if num_experts not in {4, 5}:
+        raise ValueError(f"ASRF currently supports 4 or 5 experts, got {num_experts}.")
     smooth = torch.tensor([0.65, 0.85, 0.85, 1.00, 0.85, 0.85, 0.65, 0.60], dtype=torch.float32)
     horizontal = torch.tensor([0.55, 0.80, 0.90, 1.00, 0.90, 0.80, 0.55, 0.45], dtype=torch.float32)
     vertical = torch.tensor([0.55, 0.80, 0.90, 1.00, 0.90, 0.80, 0.55, 0.45], dtype=torch.float32)
     diagonal = torch.tensor([0.60, 0.90, 1.00, 0.90, 0.60, 0.55, 0.55, 0.80], dtype=torch.float32)
+    line_art = torch.tensor([0.48, 0.82, 1.05, 1.20, 1.05, 0.82, 0.48, 0.42], dtype=torch.float32)
     banks = [
         _repeat_or_trim(smooth.unsqueeze(1), num_support_points).squeeze(1),
         _repeat_or_trim(horizontal.unsqueeze(1), num_support_points).squeeze(1),
         _repeat_or_trim(vertical.unsqueeze(1), num_support_points).squeeze(1),
         _repeat_or_trim(diagonal.unsqueeze(1), num_support_points).squeeze(1),
     ]
+    if num_experts >= 5:
+        banks.append(_repeat_or_trim(line_art.unsqueeze(1), num_support_points).squeeze(1))
     weight_bank = torch.stack(banks, dim=0)
     return torch.log(weight_bank.clamp_min(1e-4))
 
