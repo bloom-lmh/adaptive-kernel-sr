@@ -221,6 +221,65 @@ def compute_progressive_auxiliary_loss(
     return aux_dict
 
 
+def compute_progressive_validation_metrics(
+    prediction: torch.Tensor,
+    student_details: dict[str, Any] | None,
+    hr: torch.Tensor,
+    shave_border: int,
+    data_range: float,
+    lpips_metric: LPIPSMetric | None,
+    metric_space: str,
+) -> dict[str, float]:
+    metrics = {
+        "stage1_psnr": float("nan"),
+        "stage1_ssim": float("nan"),
+        "stage1_lpips": float("nan"),
+        "stage2_psnr": float("nan"),
+        "stage2_ssim": float("nan"),
+        "stage2_lpips": float("nan"),
+    }
+    stage2_metrics = summarize_image_quality(
+        prediction,
+        hr,
+        shave_border=shave_border,
+        data_range=data_range,
+        lpips_metric=lpips_metric,
+        metric_space=metric_space,
+    )
+    metrics["stage2_psnr"] = stage2_metrics["psnr"]
+    metrics["stage2_ssim"] = stage2_metrics["ssim"]
+    metrics["stage2_lpips"] = stage2_metrics["lpips"]
+
+    if not student_details:
+        return metrics
+    stage1_prediction = student_details.get("stage1_prediction")
+    if not isinstance(stage1_prediction, torch.Tensor):
+        return metrics
+
+    target_size = stage1_prediction.shape[-2:]
+    stage1_target = F.interpolate(
+        hr,
+        size=target_size,
+        mode="bicubic",
+        align_corners=False,
+        antialias=True,
+    ).clamp(0.0, 1.0)
+    scale_ratio = max(1.0, float(hr.shape[-2]) / float(max(1, target_size[0])))
+    stage1_shave = int(round(float(shave_border) / scale_ratio))
+    stage1_metrics = summarize_image_quality(
+        stage1_prediction,
+        stage1_target,
+        shave_border=stage1_shave,
+        data_range=data_range,
+        lpips_metric=lpips_metric,
+        metric_space=metric_space,
+    )
+    metrics["stage1_psnr"] = stage1_metrics["psnr"]
+    metrics["stage1_ssim"] = stage1_metrics["ssim"]
+    metrics["stage1_lpips"] = stage1_metrics["lpips"]
+    return metrics
+
+
 def train_one_epoch(
     model: torch.nn.Module,
     loader: DataLoader,
@@ -415,6 +474,12 @@ def validate(
     psnr_meter = AverageMeter()
     ssim_meter = AverageMeter()
     lpips_meter = AverageMeter()
+    stage1_psnr_meter = AverageMeter()
+    stage1_ssim_meter = AverageMeter()
+    stage1_lpips_meter = AverageMeter()
+    stage2_psnr_meter = AverageMeter()
+    stage2_ssim_meter = AverageMeter()
+    stage2_lpips_meter = AverageMeter()
     save_images = config["eval"].get("save_images", False) and save_dir is not None
     max_save_images = int(config["eval"].get("max_save_images", 8))
     shave_border = int(config["eval"].get("shave_border", config["data"]["scale"]))
@@ -423,10 +488,20 @@ def validate(
     for index, batch in enumerate(tqdm(loader, desc="Validate", leave=False), start=1):
         lr = batch["lr"].to(device, non_blocking=True)
         hr = batch["hr"].to(device, non_blocking=True)
-        prediction = model(lr).clamp(0.0, 1.0)
+        prediction, details = model(lr, return_details=True)
+        prediction = prediction.clamp(0.0, 1.0)
 
         image_metrics = summarize_image_quality(
             prediction,
+            hr,
+            shave_border=shave_border,
+            data_range=1.0,
+            lpips_metric=lpips_metric,
+            metric_space=metric_space,
+        )
+        progressive_metrics = compute_progressive_validation_metrics(
+            prediction,
+            details if isinstance(details, dict) else None,
             hr,
             shave_border=shave_border,
             data_range=1.0,
@@ -437,6 +512,16 @@ def validate(
         ssim_meter.update(image_metrics["ssim"])
         if image_metrics["lpips"] == image_metrics["lpips"]:
             lpips_meter.update(image_metrics["lpips"])
+        if progressive_metrics["stage1_psnr"] == progressive_metrics["stage1_psnr"]:
+            stage1_psnr_meter.update(progressive_metrics["stage1_psnr"])
+            stage1_ssim_meter.update(progressive_metrics["stage1_ssim"])
+            if progressive_metrics["stage1_lpips"] == progressive_metrics["stage1_lpips"]:
+                stage1_lpips_meter.update(progressive_metrics["stage1_lpips"])
+        if progressive_metrics["stage2_psnr"] == progressive_metrics["stage2_psnr"]:
+            stage2_psnr_meter.update(progressive_metrics["stage2_psnr"])
+            stage2_ssim_meter.update(progressive_metrics["stage2_ssim"])
+            if progressive_metrics["stage2_lpips"] == progressive_metrics["stage2_lpips"]:
+                stage2_lpips_meter.update(progressive_metrics["stage2_lpips"])
 
         if save_images and index <= max_save_images:
             filename = batch["filename"][0]
@@ -446,6 +531,12 @@ def validate(
         "psnr": psnr_meter.avg,
         "ssim": ssim_meter.avg,
         "lpips": lpips_meter.avg if lpips_meter.count > 0 else float("nan"),
+        "stage1_psnr": stage1_psnr_meter.avg if stage1_psnr_meter.count > 0 else float("nan"),
+        "stage1_ssim": stage1_ssim_meter.avg if stage1_ssim_meter.count > 0 else float("nan"),
+        "stage1_lpips": stage1_lpips_meter.avg if stage1_lpips_meter.count > 0 else float("nan"),
+        "stage2_psnr": stage2_psnr_meter.avg if stage2_psnr_meter.count > 0 else float("nan"),
+        "stage2_ssim": stage2_ssim_meter.avg if stage2_ssim_meter.count > 0 else float("nan"),
+        "stage2_lpips": stage2_lpips_meter.avg if stage2_lpips_meter.count > 0 else float("nan"),
     }
 
 
@@ -520,6 +611,12 @@ def main() -> None:
             "val_psnr",
             "val_ssim",
             "val_lpips",
+            "val_stage1_psnr",
+            "val_stage1_ssim",
+            "val_stage1_lpips",
+            "val_stage2_psnr",
+            "val_stage2_ssim",
+            "val_stage2_lpips",
         ],
     )
     writer = SummaryWriter(log_dir=run_dir / "tensorboard")
@@ -661,7 +758,17 @@ def main() -> None:
         writer.add_scalar("train/distill_adaptive_weight_loss", train_metrics["distill_adaptive_weight_loss"], epoch)
         writer.add_scalar("train/lr", optimizer.param_groups[0]["lr"], epoch)
 
-        val_metrics = {"psnr": 0.0, "ssim": 0.0, "lpips": float("nan")}
+        val_metrics = {
+            "psnr": 0.0,
+            "ssim": 0.0,
+            "lpips": float("nan"),
+            "stage1_psnr": float("nan"),
+            "stage1_ssim": float("nan"),
+            "stage1_lpips": float("nan"),
+            "stage2_psnr": float("nan"),
+            "stage2_ssim": float("nan"),
+            "stage2_lpips": float("nan"),
+        }
         if val_loader is not None and epoch % val_interval == 0:
             epoch_save_dir = None
             if config["eval"].get("save_images", False):
@@ -673,12 +780,26 @@ def main() -> None:
             writer.add_scalar("val/ssim", val_metrics["ssim"], epoch)
             if val_metrics["lpips"] == val_metrics["lpips"]:
                 writer.add_scalar("val/lpips", val_metrics["lpips"], epoch)
+            if val_metrics.get("stage1_psnr", float("nan")) == val_metrics.get("stage1_psnr", float("nan")):
+                writer.add_scalar("val/stage1_psnr", val_metrics["stage1_psnr"], epoch)
+                writer.add_scalar("val/stage1_ssim", val_metrics["stage1_ssim"], epoch)
+                if val_metrics["stage1_lpips"] == val_metrics["stage1_lpips"]:
+                    writer.add_scalar("val/stage1_lpips", val_metrics["stage1_lpips"], epoch)
+            if val_metrics.get("stage2_psnr", float("nan")) == val_metrics.get("stage2_psnr", float("nan")):
+                writer.add_scalar("val/stage2_psnr", val_metrics["stage2_psnr"], epoch)
+                writer.add_scalar("val/stage2_ssim", val_metrics["stage2_ssim"], epoch)
+                if val_metrics["stage2_lpips"] == val_metrics["stage2_lpips"]:
+                    writer.add_scalar("val/stage2_lpips", val_metrics["stage2_lpips"], epoch)
             logger.info(
-                "Epoch %d - val_psnr=%.4f val_ssim=%.4f val_lpips=%s",
+                "Epoch %d - val_psnr=%.4f val_ssim=%.4f val_lpips=%s stage1_psnr=%s stage1_ssim=%s stage2_psnr=%s stage2_ssim=%s",
                 epoch,
                 val_metrics["psnr"],
                 val_metrics["ssim"],
                 f"{val_metrics['lpips']:.4f}" if val_metrics["lpips"] == val_metrics["lpips"] else "nan",
+                f"{val_metrics['stage1_psnr']:.4f}" if val_metrics["stage1_psnr"] == val_metrics["stage1_psnr"] else "nan",
+                f"{val_metrics['stage1_ssim']:.4f}" if val_metrics["stage1_ssim"] == val_metrics["stage1_ssim"] else "nan",
+                f"{val_metrics['stage2_psnr']:.4f}" if val_metrics["stage2_psnr"] == val_metrics["stage2_psnr"] else "nan",
+                f"{val_metrics['stage2_ssim']:.4f}" if val_metrics["stage2_ssim"] == val_metrics["stage2_ssim"] else "nan",
             )
 
             candidate_metric = val_metrics.get(best_metric_name, float("nan"))
@@ -735,11 +856,17 @@ def main() -> None:
                     "val_psnr": val_metrics["psnr"],
                     "val_ssim": val_metrics["ssim"],
                     "val_lpips": val_metrics["lpips"],
+                    "val_stage1_psnr": val_metrics["stage1_psnr"],
+                    "val_stage1_ssim": val_metrics["stage1_ssim"],
+                    "val_stage1_lpips": val_metrics["stage1_lpips"],
+                    "val_stage2_psnr": val_metrics["stage2_psnr"],
+                    "val_stage2_ssim": val_metrics["stage2_ssim"],
+                    "val_stage2_lpips": val_metrics["stage2_lpips"],
                 }
             )
         )
         logger.info(
-            "Epoch %d summary - loss=%.4f pixel=%.4f luma=%.4f ssim=%.4f edge=%.4f lap=%.4f freq=%.4f aux=%.4f dist=%.4f dimg=%.4f dw=%.4f val_psnr=%.4f",
+            "Epoch %d summary - loss=%.4f pixel=%.4f luma=%.4f ssim=%.4f edge=%.4f lap=%.4f freq=%.4f aux=%.4f dist=%.4f dimg=%.4f dw=%.4f val_psnr=%.4f stage1_psnr=%s stage2_psnr=%s",
             epoch,
             train_metrics["loss"],
             train_metrics["pixel_loss"],
@@ -753,6 +880,8 @@ def main() -> None:
             train_metrics["distill_image_loss"],
             train_metrics["distill_weight_loss"],
             val_metrics["psnr"],
+            f"{val_metrics['stage1_psnr']:.4f}" if val_metrics["stage1_psnr"] == val_metrics["stage1_psnr"] else "nan",
+            f"{val_metrics['stage2_psnr']:.4f}" if val_metrics["stage2_psnr"] == val_metrics["stage2_psnr"] else "nan",
         )
 
     writer.close()

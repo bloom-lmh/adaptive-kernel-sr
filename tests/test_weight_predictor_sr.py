@@ -18,7 +18,11 @@ from models.reconstruction import DifferentiableBicubicReconstructionLayer
 from models.sparse_reconstruction import DifferentiableSparseReconstructionLayer
 from losses import build_distillation_loss, build_loss
 from datasets.paired_image_dataset import OnTheFlyTunnelDataset, _canonical_pair_key, _estimate_patch_difficulty
-from train import build_progressive_auxiliary_bundle, compute_progressive_auxiliary_loss
+from train import (
+    build_progressive_auxiliary_bundle,
+    compute_progressive_auxiliary_loss,
+    compute_progressive_validation_metrics,
+)
 from utils import count_parameters, load_checkpoint, save_checkpoint, save_image
 from utils.tta import apply_x8_transform, forward_x8_self_ensemble, invert_x8_transform
 from utils.training import apply_train_stage_config, configure_model_trainable_modules
@@ -155,6 +159,24 @@ class DistillationLossTests(unittest.TestCase):
         expected_raw = auxiliary_criterion(stage1_prediction, expected_target)["loss"]
         torch.testing.assert_close(loss_dict["raw_loss"], expected_raw.detach(), atol=1e-6, rtol=1e-6)
         torch.testing.assert_close(loss_dict["loss"], 0.25 * expected_raw.detach(), atol=1e-6, rtol=1e-6)
+
+    def test_progressive_validation_metrics_split_stage1_and_stage2(self) -> None:
+        hr = torch.rand(1, 3, 32, 32)
+        prediction = hr.clone()
+        stage1_prediction = F.interpolate(hr, scale_factor=0.5, mode="bicubic", align_corners=False, antialias=True)
+        metrics = compute_progressive_validation_metrics(
+            prediction,
+            {"stage1_prediction": stage1_prediction},
+            hr,
+            shave_border=4,
+            data_range=1.0,
+            lpips_metric=None,
+            metric_space="y",
+        )
+        self.assertIn("stage1_psnr", metrics)
+        self.assertIn("stage2_psnr", metrics)
+        self.assertGreater(metrics["stage2_psnr"], 60.0)
+        self.assertGreater(metrics["stage1_psnr"], 60.0)
 
 
 class HardMiningTests(unittest.TestCase):
