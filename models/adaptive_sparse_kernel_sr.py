@@ -369,6 +369,12 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             1,
             1,
         ) + shaped_anchor_offsets + head_outputs["offset_residual"]
+        offset_limit = stage_context.get("offset_limit")
+        if isinstance(offset_limit, torch.Tensor):
+            sample_offsets = sample_offsets.clamp(
+                min=-offset_limit.view(batch_size, 1, 1, 1, 1, 1),
+                max=offset_limit.view(batch_size, 1, 1, 1, 1, 1),
+            )
 
         radial_distance = torch.sqrt(sample_offsets.square().sum(dim=3).clamp_min(1e-8))
         weight_logits = head_outputs["weight_logits"] + anchor_weight_logits

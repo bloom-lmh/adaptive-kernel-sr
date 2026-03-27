@@ -870,9 +870,39 @@ class ASRFModelTests(unittest.TestCase):
         self.assertIsInstance(stage1_context, dict)
         self.assertIsInstance(stage2_context, dict)
         torch.testing.assert_close(stage1_context["offset_gain"], torch.ones_like(stage1_context["offset_gain"]))
-        self.assertGreater(float(stage2_context["offset_gain"].item()), 1.0)
+        self.assertNotEqual(float(stage2_context["offset_gain"].item()), float(stage1_context["offset_gain"].item()))
         self.assertGreater(float(stage2_context["support_bias"].abs().item()), 0.0)
         self.assertGreater(float(stage2_context["expert_logit_bias"].abs().sum().item()), 0.0)
+
+    def test_progressive_asrf_stage2_default_context_is_conservative(self) -> None:
+        model = build_model(
+            {
+                "name": "ProgressiveAdaptiveSparseKernelSRNet",
+                "in_channels": 3,
+                "out_channels": 3,
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 4,
+                "ablation_mode": "weight_predictor",
+                "default_task_mode": "sr_only",
+                "enable_sharpen_head": False,
+                "enable_denoise_head": False,
+                "num_support_points": 8,
+                "num_sparse_experts": 4,
+                "share_stage_weights": False,
+                "enable_stage_adapters": True,
+                "stage_adapter_dim": 8,
+            }
+        )
+        _, details = model(torch.rand(1, 3, 8, 8), return_details=True)
+        stage1_context = details["stage1_context"]
+        stage2_context = details["stage2_context"]
+        self.assertGreaterEqual(float(stage1_context["offset_gain"].item()), 0.99)
+        self.assertLess(float(stage2_context["offset_gain"].item()), float(stage1_context["offset_gain"].item()))
+        self.assertLess(float(stage2_context["support_bias"].item()), 0.0)
+        self.assertLess(float(stage2_context["sparse_gate_bias"].item()), 0.0)
+        self.assertLess(float(stage2_context["offset_limit"].item()), float(stage1_context["offset_limit"].item()))
 
     def test_progressive_asrf_can_load_single_stage_checkpoint(self) -> None:
         single_stage = build_model(
@@ -916,6 +946,8 @@ class ASRFModelTests(unittest.TestCase):
             checkpoint = load_checkpoint(progressive, checkpoint_path, strict=False)
         self.assertIn("stage1_model.asrf_head.body.0.weight", checkpoint.get("loaded_keys", []))
         self.assertIn("stage2_model.asrf_head.body.0.weight", checkpoint.get("loaded_keys", []))
+        self.assertIn("stage1_model.asrf_head.offset_head.weight", checkpoint.get("loaded_keys", []))
+        self.assertIn("stage2_model.asrf_head.offset_head.weight", checkpoint.get("loaded_keys", []))
 
 
 if __name__ == "__main__":

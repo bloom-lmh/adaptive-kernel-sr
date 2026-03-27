@@ -124,7 +124,6 @@ train:
         best_metric_mode: max
         save_images: false
       trainable_modules:
-        - stage1_model
         - stage2_model
         - stage_adapter
     benchmark_joint:

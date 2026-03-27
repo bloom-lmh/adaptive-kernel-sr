@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import torch
@@ -43,13 +44,27 @@ class ProgressiveStageAdapter(nn.Module):
         stage_ids = torch.full((batch_size,), int(stage_index), device=device, dtype=torch.long)
         stage_embedding = self.embedding(stage_ids)
         stage_params = self.proj(stage_embedding).to(dtype=dtype)
+        offset_gain = (1.0 + 0.15 * torch.tanh(stage_params[:, 0:1])).clamp(0.70, 1.35)
+        support_bias = 0.18 * torch.tanh(stage_params[:, 1:2])
+        anisotropy_bias = 0.14 * torch.tanh(stage_params[:, 2:3])
+        direction_gain = (1.0 + 0.20 * torch.tanh(stage_params[:, 3:4])).clamp(0.75, 1.40)
+        sparse_gate_bias = 0.12 * torch.tanh(stage_params[:, 4:5])
+        expert_logit_bias = 0.28 * torch.tanh(stage_params[:, 5 : 5 + self.num_sparse_experts])
+
+        if self.embedding.num_embeddings > 1 and int(stage_index) > 0:
+            offset_gain = (offset_gain * 0.88).clamp(0.60, 1.20)
+            support_bias = support_bias - 0.10
+            anisotropy_bias = anisotropy_bias - 0.03
+            sparse_gate_bias = sparse_gate_bias - 0.10
+
         return {
-            "offset_gain": (1.0 + 0.15 * torch.tanh(stage_params[:, 0:1])).clamp(0.70, 1.35),
-            "support_bias": 0.18 * torch.tanh(stage_params[:, 1:2]),
-            "anisotropy_bias": 0.14 * torch.tanh(stage_params[:, 2:3]),
-            "direction_gain": (1.0 + 0.20 * torch.tanh(stage_params[:, 3:4])).clamp(0.75, 1.40),
-            "sparse_gate_bias": 0.12 * torch.tanh(stage_params[:, 4:5]),
-            "expert_logit_bias": 0.28 * torch.tanh(stage_params[:, 5 : 5 + self.num_sparse_experts]),
+            "offset_gain": offset_gain,
+            "support_bias": support_bias,
+            "anisotropy_bias": anisotropy_bias,
+            "direction_gain": direction_gain,
+            "sparse_gate_bias": sparse_gate_bias,
+            "expert_logit_bias": expert_logit_bias,
+            "offset_limit": torch.full((batch_size, 1), 1.60 if int(stage_index) > 0 else 2.20, device=device, dtype=dtype),
         }
 
 
@@ -132,6 +147,85 @@ class ProgressiveAdaptiveSparseKernelSRNet(nn.Module):
             enabled=enable_stage_adapters,
         )
 
+    @staticmethod
+    def _infer_scale_from_projection_channels(total_channels: int, channels_per_subpixel: int) -> int | None:
+        if channels_per_subpixel <= 0 or total_channels % channels_per_subpixel != 0:
+            return None
+        subpixels = total_channels // channels_per_subpixel
+        scale = int(round(math.sqrt(subpixels)))
+        if scale * scale != subpixels:
+            return None
+        return scale
+
+    @staticmethod
+    def _downsample_subpixel_tensor(
+        tensor: torch.Tensor,
+        source_scale: int,
+        target_scale: int,
+        channels_per_subpixel: int,
+    ) -> torch.Tensor | None:
+        if source_scale == target_scale:
+            return tensor
+        if source_scale % target_scale != 0:
+            return None
+        ratio = source_scale // target_scale
+        if tensor.dim() == 1:
+            reshaped = tensor.view(source_scale, source_scale, channels_per_subpixel)
+            reshaped = reshaped.view(target_scale, ratio, target_scale, ratio, channels_per_subpixel)
+            return reshaped.mean(dim=(1, 3)).reshape(target_scale * target_scale * channels_per_subpixel)
+        if tensor.dim() == 4:
+            out_channels, in_channels, kernel_h, kernel_w = tensor.shape
+            reshaped = tensor.view(source_scale, source_scale, channels_per_subpixel, in_channels, kernel_h, kernel_w)
+            reshaped = reshaped.view(target_scale, ratio, target_scale, ratio, channels_per_subpixel, in_channels, kernel_h, kernel_w)
+            return reshaped.mean(dim=(1, 3)).reshape(target_scale * target_scale * channels_per_subpixel, in_channels, kernel_h, kernel_w)
+        return None
+
+    def _remap_projection_tensor(
+        self,
+        value: torch.Tensor,
+        target_shape: torch.Size,
+        channels_per_subpixel: int,
+    ) -> torch.Tensor | None:
+        source_total = int(value.shape[0])
+        target_total = int(target_shape[0])
+        source_scale = self._infer_scale_from_projection_channels(source_total, channels_per_subpixel)
+        target_scale = self._infer_scale_from_projection_channels(target_total, channels_per_subpixel)
+        if source_scale is None or target_scale is None:
+            return None
+        remapped = self._downsample_subpixel_tensor(value, source_scale, target_scale, channels_per_subpixel)
+        if remapped is None or tuple(remapped.shape) != tuple(target_shape):
+            return None
+        return remapped
+
+    def _remap_single_stage_tensor(
+        self,
+        source_key: str,
+        value: torch.Tensor,
+        target_key: str,
+        target_shape: torch.Size,
+    ) -> torch.Tensor | None:
+        suffix_to_multiplier = {
+            "asrf_head.offset_head.weight": self.stage1_model.num_support_points * 2,
+            "asrf_head.offset_head.bias": self.stage1_model.num_support_points * 2,
+            "asrf_head.weight_head.weight": self.stage1_model.num_support_points,
+            "asrf_head.weight_head.bias": self.stage1_model.num_support_points,
+            "asrf_head.expert_head.weight": self.stage1_model.num_sparse_experts,
+            "asrf_head.expert_head.bias": self.stage1_model.num_sparse_experts,
+            "asrf_head.support_scale_head.weight": 1,
+            "asrf_head.support_scale_head.bias": 1,
+            "asrf_head.anisotropy_head.weight": 1,
+            "asrf_head.anisotropy_head.bias": 1,
+            "asrf_head.direction_head.weight": 2,
+            "asrf_head.direction_head.bias": 2,
+            "asrf_head.sparse_gate_head.weight": 1,
+            "asrf_head.sparse_gate_head.bias": 1,
+        }
+        for suffix, channels_per_subpixel in suffix_to_multiplier.items():
+            if not source_key.endswith(suffix) or not target_key.endswith(suffix):
+                continue
+            return self._remap_projection_tensor(value, target_shape, channels_per_subpixel)
+        return None
+
     def remap_checkpoint_state_dict(self, state_dict: dict[str, Any]) -> dict[str, Any]:
         if not state_dict:
             return state_dict
@@ -158,6 +252,19 @@ class ProgressiveAdaptiveSparseKernelSRNet(nn.Module):
                 if candidate_key in current_state and current_state[candidate_key].shape == value.shape:
                     mapped_state[candidate_key] = value
                     matched = True
+            if not matched:
+                for candidate_key in candidate_keys:
+                    if candidate_key not in current_state:
+                        continue
+                    remapped_value = self._remap_single_stage_tensor(
+                        source_key=key,
+                        value=value,
+                        target_key=candidate_key,
+                        target_shape=current_state[candidate_key].shape,
+                    )
+                    if remapped_value is not None:
+                        mapped_state[candidate_key] = remapped_value
+                        matched = True
             if self.upscale == 4 and self.share_stage_weights and not matched:
                 shared_key = f"stage1_model.{key}"
                 if shared_key in current_state and current_state[shared_key].shape == value.shape:
