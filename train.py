@@ -684,8 +684,15 @@ def main() -> None:
             resume_ema = bool(config["train"].get("resume_ema", True))
             checkpoint_ema = checkpoint.get("ema_model")
             if resume_ema and checkpoint_ema is not None:
-                ema_model.load_state_dict(checkpoint_ema)
-                logger.info("Loaded EMA weights from checkpoint.")
+                try:
+                    ema_model.load_state_dict(checkpoint_ema)
+                    logger.info("Loaded EMA weights from checkpoint.")
+                except RuntimeError as error:
+                    ema_model.copy_from(model)
+                    logger.warning(
+                        "Skipped EMA checkpoint load due to incompatibility: %s. Initialized EMA from resumed model state instead.",
+                        error,
+                    )
             else:
                 ema_model.copy_from(model)
                 logger.info("Initialized EMA weights from resumed model state.")
