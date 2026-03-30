@@ -319,6 +319,7 @@ def train_one_epoch(
     distill_edge_meter = AverageMeter()
     distill_weight_meter = AverageMeter()
     distill_adaptive_meter = AverageMeter()
+    structure_fidelity_meter = AverageMeter()
 
     progress = tqdm(loader, desc=f"Train {epoch}", leave=False)
     for step, batch in enumerate(progress, start=1):
@@ -429,11 +430,15 @@ def train_one_epoch(
         distill_edge_meter.update(distill_loss_dict["edge_loss"].item(), batch_size)
         distill_weight_meter.update(distill_loss_dict["weight_loss"].item(), batch_size)
         distill_adaptive_meter.update(distill_loss_dict["adaptive_weight_loss"].item(), batch_size)
+        structure_fidelity_meter.update(
+            loss_dict.get("structure_fidelity_loss", torch.tensor(0.0, device=lr.device)).item(),
+            batch_size,
+        )
 
         progress.set_postfix(loss=f"{loss_meter.avg:.4f}", pixel=f"{pixel_meter.avg:.4f}")
         if step % log_interval == 0:
             logger.info(
-                "Epoch %d Step %d/%d - loss=%.4f pixel=%.4f luma=%.4f ssim=%.4f edge=%.4f lap=%.4f freq=%.4f aux=%.4f dist=%.4f dimg=%.4f dw=%.4f",
+                "Epoch %d Step %d/%d - loss=%.4f pixel=%.4f luma=%.4f ssim=%.4f edge=%.4f lap=%.4f freq=%.4f sf=%.4f aux=%.4f dist=%.4f dimg=%.4f dw=%.4f",
                 epoch,
                 step,
                 len(loader),
@@ -444,6 +449,7 @@ def train_one_epoch(
                 edge_meter.avg,
                 laplacian_meter.avg,
                 frequency_meter.avg,
+                structure_fidelity_meter.avg,
                 progressive_aux_meter.avg,
                 distill_meter.avg,
                 distill_image_meter.avg,
@@ -458,6 +464,7 @@ def train_one_epoch(
         "edge_loss": edge_meter.avg,
         "laplacian_loss": laplacian_meter.avg,
         "frequency_loss": frequency_meter.avg,
+        "structure_fidelity_loss": structure_fidelity_meter.avg,
         "progressive_aux_loss": progressive_aux_meter.avg,
         "distill_loss": distill_meter.avg,
         "distill_image_loss": distill_image_meter.avg,
@@ -608,6 +615,7 @@ def main() -> None:
             "train_edge",
             "train_laplacian",
             "train_frequency",
+            "train_structure_fidelity",
             "train_progressive_aux",
             "train_distill",
             "train_distill_image",
@@ -763,6 +771,7 @@ def main() -> None:
         writer.add_scalar("train/edge_loss", train_metrics["edge_loss"], epoch)
         writer.add_scalar("train/laplacian_loss", train_metrics["laplacian_loss"], epoch)
         writer.add_scalar("train/frequency_loss", train_metrics["frequency_loss"], epoch)
+        writer.add_scalar("train/structure_fidelity_loss", train_metrics["structure_fidelity_loss"], epoch)
         writer.add_scalar("train/progressive_aux_loss", train_metrics["progressive_aux_loss"], epoch)
         writer.add_scalar("train/distill_loss", train_metrics["distill_loss"], epoch)
         writer.add_scalar("train/distill_image_loss", train_metrics["distill_image_loss"], epoch)
@@ -860,6 +869,7 @@ def main() -> None:
                     "train_edge": train_metrics["edge_loss"],
                     "train_laplacian": train_metrics["laplacian_loss"],
                     "train_frequency": train_metrics["frequency_loss"],
+                    "train_structure_fidelity": train_metrics["structure_fidelity_loss"],
                     "train_progressive_aux": train_metrics["progressive_aux_loss"],
                     "train_distill": train_metrics["distill_loss"],
                     "train_distill_image": train_metrics["distill_image_loss"],
@@ -880,7 +890,7 @@ def main() -> None:
             )
         )
         logger.info(
-            "Epoch %d summary - loss=%.4f pixel=%.4f luma=%.4f ssim=%.4f edge=%.4f lap=%.4f freq=%.4f aux=%.4f dist=%.4f dimg=%.4f dw=%.4f val_psnr=%.4f stage1_psnr=%s stage2_psnr=%s",
+            "Epoch %d summary - loss=%.4f pixel=%.4f luma=%.4f ssim=%.4f edge=%.4f lap=%.4f freq=%.4f sf=%.4f aux=%.4f dist=%.4f dimg=%.4f dw=%.4f val_psnr=%.4f stage1_psnr=%s stage2_psnr=%s",
             epoch,
             train_metrics["loss"],
             train_metrics["pixel_loss"],
@@ -889,6 +899,7 @@ def main() -> None:
             train_metrics["edge_loss"],
             train_metrics["laplacian_loss"],
             train_metrics["frequency_loss"],
+            train_metrics["structure_fidelity_loss"],
             train_metrics["progressive_aux_loss"],
             train_metrics["distill_loss"],
             train_metrics["distill_image_loss"],

@@ -12,6 +12,7 @@ def build_loss(config: dict) -> CombinedLoss:
         edge_weight=config.get("edge_weight", 0.05),
         contrast_weight=config.get("contrast_weight", 0.0),
         directional_weight=config.get("directional_weight", 0.0),
+        structure_fidelity_weight=config.get("structure_fidelity_weight", 0.0),
         laplacian_weight=config.get("laplacian_weight", 0.0),
         frequency_weight=config.get("frequency_weight", 0.0),
     )

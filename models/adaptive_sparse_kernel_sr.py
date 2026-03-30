@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import torch
@@ -69,6 +70,10 @@ class AdaptiveSparseKernelSRNet(nn.Module):
         num_sparse_experts: int = 4,
         max_sparse_offset: float = 0.75,
         base_support_scale: float = 1.1,
+        expert_temperature: float = 1.0,
+        texture_expert_boost: float = 0.0,
+        line_expert_boost: float = 0.0,
+        structure_gate_boost: float = 0.0,
     ) -> None:
         super().__init__()
         if in_channels != out_channels:
@@ -90,6 +95,10 @@ class AdaptiveSparseKernelSRNet(nn.Module):
         self.num_support_points = num_support_points
         self.num_sparse_experts = num_sparse_experts
         self.backbone_type = backbone_type
+        self.expert_temperature = max(float(expert_temperature), 0.2)
+        self.texture_expert_boost = float(texture_expert_boost)
+        self.line_expert_boost = float(line_expert_boost)
+        self.structure_gate_boost = float(structure_gate_boost)
         self.enable_sharpen_head = enable_sharpen_head
         self.enable_denoise_head = enable_denoise_head
         self.subpixel_channels = upscale * upscale
@@ -399,18 +408,29 @@ class AdaptiveSparseKernelSRNet(nn.Module):
         diagonal_prior = directional_priors[:, 2:4].mean(dim=1, keepdim=True).unsqueeze(1)
         horizontal_prior = directional_priors[:, 0:1].unsqueeze(1)
         vertical_prior = directional_priors[:, 1:2].unsqueeze(1)
+        directional_entropy = -(
+            directional_priors.clamp_min(1e-6) * directional_priors.clamp_min(1e-6).log()
+        ).sum(dim=1, keepdim=True) / math.log(directional_priors.size(1))
+        directional_entropy = directional_entropy.unsqueeze(1)
+        texture_prior = (
+            detail_map
+            * directional_entropy
+            * (1.0 - 0.25 * denoise_map).clamp(0.0, 1.0)
+        ).clamp(0.0, 1.0)
 
         expert_bias_terms = [
             task_coefficients[:, 2:3].view(batch_size, 1, 1, 1, 1) * denoise_map,
             task_coefficients[:, 1:2].view(batch_size, 1, 1, 1, 1) * detail_map * horizontal_prior,
             task_coefficients[:, 1:2].view(batch_size, 1, 1, 1, 1) * detail_map * vertical_prior,
-            task_coefficients[:, 1:2].view(batch_size, 1, 1, 1, 1) * detail_map * diagonal_prior,
+            task_coefficients[:, 1:2].view(batch_size, 1, 1, 1, 1)
+            * detail_map
+            * (diagonal_prior + self.texture_expert_boost * texture_prior),
         ]
         if self.num_sparse_experts >= 5:
             dominant_direction = directional_priors.amax(dim=1, keepdim=True).unsqueeze(1)
             line_prior = (detail_map * (0.65 * dominant_direction + 0.35 * diagonal_prior)).clamp(0.0, 1.0)
             line_bias = (
-                1.15
+                (1.15 + self.line_expert_boost)
                 * task_coefficients[:, 1:2].view(batch_size, 1, 1, 1, 1)
                 * line_prior
                 * (1.0 - 0.35 * denoise_map).clamp(0.0, 1.0)
@@ -426,7 +446,7 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             min_value=-18.0,
             max_value=18.0,
         )
-        expert_gates = torch.softmax(expert_logits, dim=2)
+        expert_gates = torch.softmax(expert_logits / self.expert_temperature, dim=2)
 
         anchor_offsets = torch.einsum(
             "bsehw,ekc->bskchw",
@@ -496,6 +516,12 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             0.14 * task_coefficients[:, 1:2].view(batch_size, 1, 1, 1) * detail_prior
             - 0.18 * task_coefficients[:, 2:3].view(batch_size, 1, 1, 1) * denoise_prior
         )
+        structure_focus = (
+            0.55 * detail_prior
+            + 0.25 * directional_priors.amax(dim=1, keepdim=True)
+            + 0.20 * directional_entropy.squeeze(1)
+        ).clamp(0.0, 1.0)
+        sparse_gate = sparse_gate + self.structure_gate_boost * structure_focus
         sparse_gate = sparse_gate * (1.0 - 0.1 * env_gain.view(batch_size, 1, 1, 1))
         sparse_gate = self._sanitize_tensor(
             sparse_gate,
@@ -509,6 +535,7 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             "weight_logits": weight_logits,
             "expert_logits": expert_logits,
             "expert_gates": expert_gates,
+            "structure_focus": structure_focus,
             "support_scale": head_outputs["support_scale"],
             "anisotropy": head_outputs["anisotropy"],
             "direction": head_outputs["direction"],
@@ -632,6 +659,7 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             "detail_prior": detail_prior,
             "denoise_prior": denoise_prior,
             "directional_priors": directional_priors,
+            "structure_focus": sparse_field["structure_focus"] if sparse_field is not None else None,
             "fixed_weights": bicubic_details["weights"],
             "adaptive_weights": sparse_details["weights"] if sparse_field is not None and sparse_details is not None else None,
             "weights": sparse_details["weights"] if sparse_field is not None and sparse_details is not None else bicubic_details["weights"],

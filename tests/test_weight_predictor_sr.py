@@ -114,6 +114,7 @@ class DistillationLossTests(unittest.TestCase):
                 "edge_weight": 0.05,
                 "contrast_weight": 0.08,
                 "directional_weight": 0.04,
+                "structure_fidelity_weight": 0.03,
             }
         )
         prediction = torch.rand(1, 3, 16, 16)
@@ -121,9 +122,11 @@ class DistillationLossTests(unittest.TestCase):
         self.assertIn("y_ssim_loss", loss_dict)
         self.assertIn("contrast_loss", loss_dict)
         self.assertIn("directional_loss", loss_dict)
+        self.assertIn("structure_fidelity_loss", loss_dict)
         torch.testing.assert_close(loss_dict["y_ssim_loss"], torch.tensor(0.0), atol=1e-6, rtol=1e-6)
         torch.testing.assert_close(loss_dict["contrast_loss"], torch.tensor(0.0), atol=1e-6, rtol=1e-6)
         torch.testing.assert_close(loss_dict["directional_loss"], torch.tensor(0.0), atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(loss_dict["structure_fidelity_loss"], torch.tensor(0.0), atol=1e-6, rtol=1e-6)
 
     def test_progressive_auxiliary_loss_matches_downsampled_stage_target(self) -> None:
         config = {
@@ -196,6 +199,18 @@ class HardMiningTests(unittest.TestCase):
             {"structure_weight": 1.5, "directionality_weight": 0.7},
         )
         baseline = _estimate_patch_difficulty(flat)
+        self.assertGreater(boosted, baseline)
+
+    def test_patch_difficulty_supports_periodic_and_stroke_weighting(self) -> None:
+        flat = torch.full((64, 64, 3), 0.5, dtype=torch.float32).numpy()
+        checker = flat.copy()
+        checker[::4, :, :] = 1.0
+        checker[:, ::4, :] = 0.0
+        boosted = _estimate_patch_difficulty(
+            checker,
+            {"periodicity_weight": 0.5, "stroke_weight": 0.4},
+        )
+        baseline = _estimate_patch_difficulty(flat, {"periodicity_weight": 0.5, "stroke_weight": 0.4})
         self.assertGreater(boosted, baseline)
 
     def test_dataset_source_repeat_map_oversamples_target_dirs(self) -> None:
@@ -825,11 +840,16 @@ class ASRFModelTests(unittest.TestCase):
                 "num_sparse_experts": 5,
                 "max_sparse_offset": 0.85,
                 "base_support_scale": 1.15,
+                "expert_temperature": 0.85,
+                "texture_expert_boost": 0.25,
+                "line_expert_boost": 0.40,
+                "structure_gate_boost": 0.15,
             }
         )
         output, details = model(torch.rand(1, 3, 8, 8), return_details=True)
         self.assertEqual(output.shape, (1, 3, 32, 32))
         self.assertEqual(details["expert_gates"].shape, (1, 16, 5, 8, 8))
+        self.assertEqual(details["structure_focus"].shape, (1, 1, 8, 8))
         torch.testing.assert_close(
             details["expert_gates"].sum(dim=2),
             torch.ones(1, 16, 8, 8),

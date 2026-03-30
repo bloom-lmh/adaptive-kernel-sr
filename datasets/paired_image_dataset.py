@@ -55,12 +55,23 @@ def _estimate_patch_difficulty(image: np.ndarray, hard_mining_cfg: dict | None =
     local_contrast = float(luma.std())
     structure_energy = float(np.mean(coherence) * gradient_energy)
     directional_peak = float(np.mean(np.maximum(np.abs(grad_x), np.abs(grad_y))))
+    small_luma = cv2.resize(luma, (64, 64), interpolation=cv2.INTER_AREA)
+    window = np.outer(np.hanning(64), np.hanning(64)).astype(np.float32)
+    fft_mag = np.abs(np.fft.fftshift(np.fft.fft2(small_luma * window))).astype(np.float32)
+    fft_mag /= float(fft_mag.mean() + 1e-6)
+    center = fft_mag.shape[0] // 2
+    fft_mag[center - 4 : center + 5, center - 4 : center + 5] = 0.0
+    periodicity = float(np.percentile(fft_mag, 99.5) - np.percentile(fft_mag, 90.0))
+    edges = cv2.Canny((small_luma * 255.0).astype(np.uint8), 80, 160).astype(np.float32) / 255.0
+    stroke_density = float(edges.mean())
 
     gradient_weight = float(hard_mining_cfg.get("gradient_weight", 1.0))
     laplacian_weight = float(hard_mining_cfg.get("laplacian_weight", 0.5))
     contrast_weight = float(hard_mining_cfg.get("contrast_weight", 0.25))
     structure_weight = float(hard_mining_cfg.get("structure_weight", 0.9))
     directionality_weight = float(hard_mining_cfg.get("directionality_weight", 0.35))
+    periodicity_weight = float(hard_mining_cfg.get("periodicity_weight", 0.0))
+    stroke_weight = float(hard_mining_cfg.get("stroke_weight", 0.0))
 
     return float(
         gradient_weight * gradient_energy
@@ -68,6 +79,8 @@ def _estimate_patch_difficulty(image: np.ndarray, hard_mining_cfg: dict | None =
         + contrast_weight * local_contrast
         + structure_weight * structure_energy
         + directionality_weight * directional_peak
+        + periodicity_weight * periodicity
+        + stroke_weight * stroke_density
     )
 
 

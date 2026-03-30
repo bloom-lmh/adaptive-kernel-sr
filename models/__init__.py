@@ -51,6 +51,10 @@ def build_model(
             num_sparse_experts=config.get("num_sparse_experts", 4),
             max_sparse_offset=config.get("max_sparse_offset", 0.75),
             base_support_scale=config.get("base_support_scale", 1.1),
+            expert_temperature=config.get("expert_temperature", 1.0),
+            texture_expert_boost=config.get("texture_expert_boost", 0.0),
+            line_expert_boost=config.get("line_expert_boost", 0.0),
+            structure_gate_boost=config.get("structure_gate_boost", 0.0),
         )
     if name == "ProgressiveAdaptiveSparseKernelSRNet":
         return ProgressiveAdaptiveSparseKernelSRNet(

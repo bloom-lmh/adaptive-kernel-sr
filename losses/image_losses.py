@@ -126,6 +126,49 @@ class DirectionalStructureLoss(nn.Module):
         return 0.6 * magnitude_loss + 0.4 * direction_loss
 
 
+class StructureFidelityLoss(nn.Module):
+    def __init__(self, contrast_window_size: int = 5) -> None:
+        super().__init__()
+        kernel_x = torch.tensor([[1.0, 0.0, -1.0], [2.0, 0.0, -2.0], [1.0, 0.0, -1.0]]) / 8.0
+        kernel_y = torch.tensor([[1.0, 2.0, 1.0], [0.0, 0.0, 0.0], [-1.0, -2.0, -1.0]]) / 8.0
+        laplacian = torch.tensor([[0.0, 1.0, 0.0], [1.0, -4.0, 1.0], [0.0, 1.0, 0.0]], dtype=torch.float32)
+        self.register_buffer("kernel_x", kernel_x.view(1, 1, 3, 3))
+        self.register_buffer("kernel_y", kernel_y.view(1, 1, 3, 3))
+        self.register_buffer("laplacian", laplacian.view(1, 1, 3, 3))
+        self.contrast_window_size = int(contrast_window_size)
+        self.contrast_padding = self.contrast_window_size // 2
+
+    @staticmethod
+    def _normalize_map(x: torch.Tensor) -> torch.Tensor:
+        min_value = x.amin(dim=(2, 3), keepdim=True)
+        max_value = x.amax(dim=(2, 3), keepdim=True)
+        return (x - min_value) / (max_value - min_value + 1e-6)
+
+    def forward(self, prediction: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        pred_y = rgb_to_y_metric(prediction)
+        target_y = rgb_to_y_metric(target)
+
+        grad_x = F.conv2d(target_y, self.kernel_x, padding=1)
+        grad_y = F.conv2d(target_y, self.kernel_y, padding=1)
+        lap = F.conv2d(target_y, self.laplacian, padding=1).abs()
+        grad_mag = torch.sqrt(grad_x.pow(2) + grad_y.pow(2) + 1e-6)
+
+        local_mean = F.avg_pool2d(target_y, self.contrast_window_size, stride=1, padding=self.contrast_padding)
+        local_var = (
+            F.avg_pool2d(target_y * target_y, self.contrast_window_size, stride=1, padding=self.contrast_padding)
+            - local_mean.pow(2)
+        )
+        local_std = torch.sqrt(local_var.clamp_min(1e-6))
+
+        structure_focus = (
+            0.55 * self._normalize_map(grad_mag)
+            + 0.25 * self._normalize_map(lap)
+            + 0.20 * self._normalize_map(local_std)
+        ).clamp(0.0, 1.0)
+        weights = 1.0 + 2.5 * structure_focus
+        return (weights * (pred_y - target_y).abs()).mean()
+
+
 class CombinedLoss(nn.Module):
     def __init__(
         self,
@@ -136,6 +179,7 @@ class CombinedLoss(nn.Module):
         edge_weight: float = 0.05,
         contrast_weight: float = 0.0,
         directional_weight: float = 0.0,
+        structure_fidelity_weight: float = 0.0,
         laplacian_weight: float = 0.0,
         frequency_weight: float = 0.0,
     ) -> None:
@@ -147,6 +191,7 @@ class CombinedLoss(nn.Module):
         self.edge_weight = edge_weight
         self.contrast_weight = contrast_weight
         self.directional_weight = directional_weight
+        self.structure_fidelity_weight = structure_fidelity_weight
         self.laplacian_weight = laplacian_weight
         self.frequency_weight = frequency_weight
         self.edge_loss = EdgeLoss()
@@ -154,6 +199,7 @@ class CombinedLoss(nn.Module):
         self.y_ssim_loss = YSSIMLoss()
         self.local_contrast_loss = LocalContrastLoss()
         self.directional_structure_loss = DirectionalStructureLoss()
+        self.structure_fidelity_loss = StructureFidelityLoss()
         self.laplacian_loss = LaplacianLoss()
         self.frequency_loss = FrequencyLoss()
 
@@ -166,6 +212,7 @@ class CombinedLoss(nn.Module):
         edge = self.edge_loss(prediction, target)
         contrast = self.local_contrast_loss(prediction, target)
         directional = self.directional_structure_loss(prediction, target)
+        structure_fidelity = self.structure_fidelity_loss(prediction, target)
         laplacian = self.laplacian_loss(prediction, target)
         frequency = self.frequency_loss(prediction, target)
         total = (
@@ -176,6 +223,7 @@ class CombinedLoss(nn.Module):
             + self.edge_weight * edge
             + self.contrast_weight * contrast
             + self.directional_weight * directional
+            + self.structure_fidelity_weight * structure_fidelity
             + self.laplacian_weight * laplacian
             + self.frequency_weight * frequency
         )
@@ -188,6 +236,7 @@ class CombinedLoss(nn.Module):
             "edge_loss": edge.detach(),
             "contrast_loss": contrast.detach(),
             "directional_loss": directional.detach(),
+            "structure_fidelity_loss": structure_fidelity.detach(),
             "laplacian_loss": laplacian.detach(),
             "frequency_loss": frequency.detach(),
         }
