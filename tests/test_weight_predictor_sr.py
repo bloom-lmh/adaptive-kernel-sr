@@ -635,6 +635,38 @@ class StageTrainingTests(unittest.TestCase):
         sr_params = [parameter.requires_grad for parameter in model.sr_head.parameters()]
         self.assertTrue(not any(sr_params))
 
+    def test_configure_model_trainable_modules_supports_nested_progressive_paths(self) -> None:
+        model = build_model(
+            {
+                "name": "ProgressiveAdaptiveSparseKernelSRNet",
+                "in_channels": 3,
+                "out_channels": 3,
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 4,
+                "ablation_mode": "weight_predictor",
+                "default_task_mode": "sr_only",
+                "enable_sharpen_head": False,
+                "enable_denoise_head": False,
+                "num_support_points": 8,
+                "num_sparse_experts": 4,
+                "share_stage_weights": False,
+            }
+        )
+        enabled, missing = configure_model_trainable_modules(
+            model,
+            ["stage2_model.head", "stage2_model.body_tail", "stage2_model.asrf_head", "stage_adapter"],
+        )
+        self.assertEqual(enabled, ["stage2_model.head", "stage2_model.body_tail", "stage2_model.asrf_head", "stage_adapter"])
+        self.assertEqual(missing, [])
+        self.assertTrue(all(parameter.requires_grad for parameter in model.stage2_model.head.parameters()))
+        self.assertTrue(all(parameter.requires_grad for parameter in model.stage2_model.body_tail.parameters()))
+        self.assertTrue(all(parameter.requires_grad for parameter in model.stage2_model.asrf_head.parameters()))
+        self.assertTrue(all(parameter.requires_grad for parameter in model.stage_adapter.parameters()))
+        self.assertTrue(not any(parameter.requires_grad for parameter in model.stage1_model.parameters()))
+        self.assertTrue(not any(parameter.requires_grad for parameter in model.stage2_model.body.parameters()))
+
     def test_partial_checkpoint_load_supports_x2_to_x4_transfer(self) -> None:
         x2_model = build_model(
             {
@@ -804,6 +836,24 @@ class ASRFModelTests(unittest.TestCase):
             atol=1e-4,
             rtol=1e-4,
         )
+
+    def test_asrf_stage_context_sanitizes_extreme_values(self) -> None:
+        model = self._build_model(scale=2, ablation_mode="weight_predictor", task_mode="sr_only")
+        stage_context = {
+            "offset_gain": torch.tensor([[float("inf")]], dtype=torch.float32),
+            "support_bias": torch.tensor([[float("nan")]], dtype=torch.float32),
+            "anisotropy_bias": torch.tensor([[float("-inf")]], dtype=torch.float32),
+            "direction_gain": torch.tensor([[1e6]], dtype=torch.float32),
+            "sparse_gate_bias": torch.tensor([[float("inf")]], dtype=torch.float32),
+            "expert_logit_bias": torch.full((1, 4), 1e6, dtype=torch.float32),
+            "offset_limit": torch.tensor([[0.75]], dtype=torch.float32),
+        }
+        output, details = model(torch.rand(1, 3, 8, 8), stage_context=stage_context, return_details=True)
+        self.assertTrue(torch.isfinite(output).all())
+        self.assertTrue(torch.isfinite(details["sample_offsets"]).all())
+        self.assertTrue(torch.isfinite(details["weights"]).all())
+        self.assertTrue(torch.isfinite(details["expert_gates"]).all())
+        self.assertLessEqual(float(details["sample_offsets"].detach().abs().max()), 0.75 + 1e-5)
 
     def test_progressive_asrf_supports_x4_and_exposes_stage_details(self) -> None:
         model = build_model(

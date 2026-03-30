@@ -58,7 +58,13 @@ def configure_model_trainable_modules(model, trainable_modules: list[str] | tupl
             for parameter in model.parameters():
                 parameter.requires_grad = True
             return ["all"], []
-        module = getattr(model, module_name, None)
+        if hasattr(model, "get_submodule"):
+            try:
+                module = model.get_submodule(module_name)
+            except AttributeError:
+                module = None
+        else:
+            module = getattr(model, module_name, None)
         if module is None:
             missing.append(module_name)
             continue

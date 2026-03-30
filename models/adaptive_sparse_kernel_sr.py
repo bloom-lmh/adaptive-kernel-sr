@@ -219,6 +219,33 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             features = block(features)
         return self.body_tail(features) + residual
 
+    @staticmethod
+    def _sanitize_tensor(
+        tensor: torch.Tensor,
+        *,
+        min_value: float | None = None,
+        max_value: float | None = None,
+        nan_value: float = 0.0,
+        posinf_value: float | None = None,
+        neginf_value: float | None = None,
+    ) -> torch.Tensor:
+        if posinf_value is None:
+            posinf_value = max_value if max_value is not None else nan_value
+        if neginf_value is None:
+            neginf_value = min_value if min_value is not None else nan_value
+        sanitized = torch.nan_to_num(
+            tensor,
+            nan=nan_value,
+            posinf=posinf_value,
+            neginf=neginf_value,
+        )
+        if min_value is not None or max_value is not None:
+            sanitized = sanitized.clamp(
+                min=min_value if min_value is not None else -float("inf"),
+                max=max_value if max_value is not None else float("inf"),
+            )
+        return sanitized
+
     def _get_strengths(
         self,
         batch_size: int,
@@ -299,6 +326,34 @@ class AdaptiveSparseKernelSRNet(nn.Module):
         head_outputs = self.asrf_head(features, env_embedding=env_embedding)
         batch_size, subpixels, _, _, _ = head_outputs["expert_logits"].shape
         stage_context = stage_context or {}
+        head_outputs["offset_residual"] = self._sanitize_tensor(
+            head_outputs["offset_residual"],
+            min_value=-self.asrf_head.max_offset,
+            max_value=self.asrf_head.max_offset,
+        )
+        head_outputs["support_scale"] = self._sanitize_tensor(
+            head_outputs["support_scale"],
+            min_value=0.55,
+            max_value=3.50,
+            nan_value=self.asrf_head.base_support_scale,
+        )
+        head_outputs["anisotropy"] = self._sanitize_tensor(
+            head_outputs["anisotropy"],
+            min_value=0.05,
+            max_value=1.20,
+            nan_value=0.50,
+        )
+        head_outputs["direction"] = self._sanitize_tensor(
+            head_outputs["direction"],
+            min_value=-1.0,
+            max_value=1.0,
+        )
+        head_outputs["sparse_gate"] = self._sanitize_tensor(
+            head_outputs["sparse_gate"],
+            min_value=0.0,
+            max_value=1.0,
+            nan_value=0.5,
+        )
 
         offset_gain = stage_context.get("offset_gain")
         if isinstance(offset_gain, torch.Tensor):
@@ -315,6 +370,29 @@ class AdaptiveSparseKernelSRNet(nn.Module):
         direction_gain = stage_context.get("direction_gain")
         if isinstance(direction_gain, torch.Tensor):
             head_outputs["direction"] = head_outputs["direction"] * direction_gain.view(batch_size, 1, 1, 1, 1)
+
+        head_outputs["offset_residual"] = self._sanitize_tensor(
+            head_outputs["offset_residual"],
+            min_value=-(self.asrf_head.max_offset * 1.5),
+            max_value=self.asrf_head.max_offset * 1.5,
+        )
+        head_outputs["support_scale"] = self._sanitize_tensor(
+            head_outputs["support_scale"],
+            min_value=0.55,
+            max_value=3.50,
+            nan_value=self.asrf_head.base_support_scale,
+        )
+        head_outputs["anisotropy"] = self._sanitize_tensor(
+            head_outputs["anisotropy"],
+            min_value=0.05,
+            max_value=1.20,
+            nan_value=0.50,
+        )
+        head_outputs["direction"] = self._sanitize_tensor(
+            head_outputs["direction"],
+            min_value=-1.0,
+            max_value=1.0,
+        )
 
         detail_map = detail_prior.unsqueeze(1)
         denoise_map = denoise_prior.unsqueeze(1)
@@ -343,6 +421,11 @@ class AdaptiveSparseKernelSRNet(nn.Module):
         expert_logit_bias = stage_context.get("expert_logit_bias")
         if isinstance(expert_logit_bias, torch.Tensor):
             expert_logits = expert_logits + expert_logit_bias.view(batch_size, 1, self.num_sparse_experts, 1, 1)
+        expert_logits = self._sanitize_tensor(
+            expert_logits,
+            min_value=-18.0,
+            max_value=18.0,
+        )
         expert_gates = torch.softmax(expert_logits, dim=2)
 
         anchor_offsets = torch.einsum(
@@ -375,6 +458,14 @@ class AdaptiveSparseKernelSRNet(nn.Module):
                 min=-offset_limit.view(batch_size, 1, 1, 1, 1, 1),
                 max=offset_limit.view(batch_size, 1, 1, 1, 1, 1),
             )
+            max_offset_value = float(offset_limit.max().detach().cpu().item())
+        else:
+            max_offset_value = float(self.asrf_head.max_offset + 1.5)
+        sample_offsets = self._sanitize_tensor(
+            sample_offsets,
+            min_value=-max_offset_value,
+            max_value=max_offset_value,
+        )
 
         radial_distance = torch.sqrt(sample_offsets.square().sum(dim=3).clamp_min(1e-8))
         weight_logits = head_outputs["weight_logits"] + anchor_weight_logits
@@ -383,6 +474,11 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             * task_coefficients[:, 2:3].view(batch_size, 1, 1, 1, 1)
             * denoise_map
             * radial_distance
+        )
+        weight_logits = self._sanitize_tensor(
+            weight_logits,
+            min_value=-18.0,
+            max_value=18.0,
         )
 
         sparse_gate = head_outputs["sparse_gate"]
@@ -401,7 +497,12 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             - 0.18 * task_coefficients[:, 2:3].view(batch_size, 1, 1, 1) * denoise_prior
         )
         sparse_gate = sparse_gate * (1.0 - 0.1 * env_gain.view(batch_size, 1, 1, 1))
-        sparse_gate = sparse_gate.clamp(0.0, 1.0)
+        sparse_gate = self._sanitize_tensor(
+            sparse_gate,
+            min_value=0.0,
+            max_value=1.0,
+            nan_value=0.5,
+        )
 
         sparse_field = {
             "offset_residual": head_outputs["offset_residual"],
@@ -500,6 +601,10 @@ class AdaptiveSparseKernelSRNet(nn.Module):
                 sparse_field["sparse_gate"].unsqueeze(1)
             ).clamp(0.0, 1.0)
             output = sparse_output if active_mode != "hybrid" else sparse_gate_hr * sparse_output + (1.0 - sparse_gate_hr) * bicubic_output
+
+        output = torch.nan_to_num(output, nan=0.0, posinf=1.0, neginf=0.0)
+        if stage_context is not None and self.training:
+            output = output.clamp(-0.25, 1.25)
 
         if not self.training:
             output = output.clamp(0.0, 1.0)

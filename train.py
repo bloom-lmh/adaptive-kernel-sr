@@ -384,15 +384,22 @@ def train_one_epoch(
             scaler.scale(loss).backward()
             scaler.unscale_(optimizer)
             grads_are_finite = True
-            for parameter in model.parameters():
+            bad_grad_name = ""
+            for parameter_name, parameter in model.named_parameters():
                 if parameter.grad is None:
                     continue
                 if not torch.isfinite(parameter.grad).all():
                     grads_are_finite = False
+                    bad_grad_name = parameter_name
                     break
             if not grads_are_finite:
                 if non_finite_grad_warnings < 5:
-                    logger.warning("Skipping optimizer step because gradients are non-finite at epoch %d step %d", epoch, step)
+                    logger.warning(
+                        "Skipping optimizer step because gradients are non-finite at epoch %d step %d (parameter=%s)",
+                        epoch,
+                        step,
+                        bad_grad_name or "unknown",
+                    )
                 non_finite_grad_warnings += 1
                 optimizer.zero_grad(set_to_none=True)
                 scaler.update()
