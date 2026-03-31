@@ -148,4 +148,103 @@ class AdaptiveSparseKernelHead(nn.Module):
         }
 
 
-__all__ = ["AdaptiveSparseKernelHead"]
+class StructureAwareSparseAdapter(nn.Module):
+    def __init__(
+        self,
+        feat_channels: int,
+        scale: int,
+        num_support_points: int = 8,
+        num_experts: int = 4,
+        hidden_channels: int = 24,
+        cond_dim: int | None = None,
+    ) -> None:
+        super().__init__()
+        if scale not in {2, 4}:
+            raise ValueError(f"Only x2 and x4 are supported, got x{scale}.")
+        self.subpixel_channels = scale * scale
+        self.num_support_points = num_support_points
+        self.num_experts = num_experts
+        hidden_channels = max(12, int(hidden_channels))
+
+        prior_channels = 7  # detail, denoise, 4 directional priors, structure focus
+        self.feature_proj = nn.Conv2d(feat_channels, hidden_channels, kernel_size=1, stride=1, padding=0)
+        self.prior_proj = nn.Conv2d(prior_channels, hidden_channels, kernel_size=1, stride=1, padding=0)
+        self.body = nn.Sequential(
+            nn.Conv2d(hidden_channels * 2, hidden_channels, kernel_size=3, stride=1, padding=1),
+            nn.GELU(),
+            nn.Conv2d(hidden_channels, hidden_channels, kernel_size=3, stride=1, padding=1),
+            nn.GELU(),
+        )
+        self.expert_head = nn.Conv2d(
+            hidden_channels,
+            self.subpixel_channels * num_experts,
+            kernel_size=1,
+            stride=1,
+            padding=0,
+        )
+        self.weight_head = nn.Conv2d(
+            hidden_channels,
+            self.subpixel_channels * num_support_points,
+            kernel_size=1,
+            stride=1,
+            padding=0,
+        )
+        self.sparse_gate_head = nn.Conv2d(
+            hidden_channels,
+            self.subpixel_channels,
+            kernel_size=1,
+            stride=1,
+            padding=0,
+        )
+        self.env_proj = nn.Linear(cond_dim, hidden_channels * 2) if cond_dim is not None else None
+
+    def forward(
+        self,
+        features: torch.Tensor,
+        detail_prior: torch.Tensor,
+        denoise_prior: torch.Tensor,
+        directional_priors: torch.Tensor,
+        structure_focus: torch.Tensor,
+        env_embedding: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
+        prior_tensor = torch.cat([detail_prior, denoise_prior, directional_priors, structure_focus], dim=1)
+        feature_hidden = self.feature_proj(features)
+        prior_hidden = self.prior_proj(prior_tensor)
+        hidden = self.body(torch.cat([feature_hidden, prior_hidden], dim=1))
+
+        if self.env_proj is not None and env_embedding is not None:
+            gamma, beta = self.env_proj(env_embedding).chunk(2, dim=1)
+            gamma = 0.10 * torch.tanh(gamma).unsqueeze(-1).unsqueeze(-1)
+            beta = 0.04 * torch.tanh(beta).unsqueeze(-1).unsqueeze(-1)
+            hidden = hidden * (1.0 + gamma) + beta
+
+        batch_size, _, height, width = hidden.shape
+        structure_mask = structure_focus.clamp(0.0, 1.0)
+        expert_logit_residual = torch.tanh(self.expert_head(hidden)).view(
+            batch_size,
+            self.subpixel_channels,
+            self.num_experts,
+            height,
+            width,
+        )
+        weight_logit_residual = torch.tanh(self.weight_head(hidden)).view(
+            batch_size,
+            self.subpixel_channels,
+            self.num_support_points,
+            height,
+            width,
+        )
+        sparse_gate_residual = torch.tanh(self.sparse_gate_head(hidden)).view(
+            batch_size,
+            self.subpixel_channels,
+            height,
+            width,
+        )
+        return {
+            "expert_logit_residual": expert_logit_residual * structure_mask.unsqueeze(1),
+            "weight_logit_residual": weight_logit_residual * structure_mask.unsqueeze(1),
+            "sparse_gate_residual": sparse_gate_residual * structure_mask,
+        }
+
+
+__all__ = ["AdaptiveSparseKernelHead", "StructureAwareSparseAdapter"]

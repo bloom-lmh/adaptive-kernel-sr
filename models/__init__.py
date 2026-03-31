@@ -55,6 +55,11 @@ def build_model(
             texture_expert_boost=config.get("texture_expert_boost", 0.0),
             line_expert_boost=config.get("line_expert_boost", 0.0),
             structure_gate_boost=config.get("structure_gate_boost", 0.0),
+            enable_structure_adapter=config.get("enable_structure_adapter", False),
+            structure_adapter_hidden_dim=config.get("structure_adapter_hidden_dim", 24),
+            structure_adapter_expert_scale=config.get("structure_adapter_expert_scale", 0.0),
+            structure_adapter_gate_scale=config.get("structure_adapter_gate_scale", 0.0),
+            structure_adapter_weight_scale=config.get("structure_adapter_weight_scale", 0.0),
         )
     if name == "ProgressiveAdaptiveSparseKernelSRNet":
         return ProgressiveAdaptiveSparseKernelSRNet(

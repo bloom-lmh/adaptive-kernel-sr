@@ -6,7 +6,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-from models.asrf_heads import AdaptiveSparseKernelHead
+from models.asrf_heads import AdaptiveSparseKernelHead, StructureAwareSparseAdapter
 from models.asrf_priors import (
     apply_support_shape,
     build_sparse_expert_anchor_bank,
@@ -74,6 +74,11 @@ class AdaptiveSparseKernelSRNet(nn.Module):
         texture_expert_boost: float = 0.0,
         line_expert_boost: float = 0.0,
         structure_gate_boost: float = 0.0,
+        enable_structure_adapter: bool = False,
+        structure_adapter_hidden_dim: int = 24,
+        structure_adapter_expert_scale: float = 0.0,
+        structure_adapter_gate_scale: float = 0.0,
+        structure_adapter_weight_scale: float = 0.0,
     ) -> None:
         super().__init__()
         if in_channels != out_channels:
@@ -99,6 +104,10 @@ class AdaptiveSparseKernelSRNet(nn.Module):
         self.texture_expert_boost = float(texture_expert_boost)
         self.line_expert_boost = float(line_expert_boost)
         self.structure_gate_boost = float(structure_gate_boost)
+        self.enable_structure_adapter = bool(enable_structure_adapter)
+        self.structure_adapter_expert_scale = float(structure_adapter_expert_scale)
+        self.structure_adapter_gate_scale = float(structure_adapter_gate_scale)
+        self.structure_adapter_weight_scale = float(structure_adapter_weight_scale)
         self.enable_sharpen_head = enable_sharpen_head
         self.enable_denoise_head = enable_denoise_head
         self.subpixel_channels = upscale * upscale
@@ -156,6 +165,16 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             max_offset=max_sparse_offset,
             base_support_scale=base_support_scale,
         )
+        self.structure_adapter = None
+        if self.use_weight_predictor and self.enable_structure_adapter:
+            self.structure_adapter = StructureAwareSparseAdapter(
+                feat_channels=feat_channels,
+                scale=upscale,
+                num_support_points=num_support_points,
+                num_experts=num_sparse_experts,
+                hidden_channels=structure_adapter_hidden_dim,
+                cond_dim=cond_dim if self.use_env_adapter else None,
+            )
         self.router = None
         if self.use_hybrid_router:
             self.router = ComplexityRouter(
@@ -417,6 +436,21 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             * directional_entropy
             * (1.0 - 0.25 * denoise_map).clamp(0.0, 1.0)
         ).clamp(0.0, 1.0)
+        structure_focus = (
+            0.55 * detail_prior
+            + 0.25 * directional_priors.amax(dim=1, keepdim=True)
+            + 0.20 * directional_entropy.squeeze(1)
+        ).clamp(0.0, 1.0)
+        structure_adapter_outputs = None
+        if self.structure_adapter is not None:
+            structure_adapter_outputs = self.structure_adapter(
+                features=features,
+                detail_prior=detail_prior,
+                denoise_prior=denoise_prior,
+                directional_priors=directional_priors,
+                structure_focus=structure_focus,
+                env_embedding=env_embedding,
+            )
 
         expert_bias_terms = [
             task_coefficients[:, 2:3].view(batch_size, 1, 1, 1, 1) * denoise_map,
@@ -441,6 +475,8 @@ class AdaptiveSparseKernelSRNet(nn.Module):
         expert_logit_bias = stage_context.get("expert_logit_bias")
         if isinstance(expert_logit_bias, torch.Tensor):
             expert_logits = expert_logits + expert_logit_bias.view(batch_size, 1, self.num_sparse_experts, 1, 1)
+        if structure_adapter_outputs is not None and self.structure_adapter_expert_scale > 0.0:
+            expert_logits = expert_logits + self.structure_adapter_expert_scale * structure_adapter_outputs["expert_logit_residual"]
         expert_logits = self._sanitize_tensor(
             expert_logits,
             min_value=-18.0,
@@ -495,6 +531,8 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             * denoise_map
             * radial_distance
         )
+        if structure_adapter_outputs is not None and self.structure_adapter_weight_scale > 0.0:
+            weight_logits = weight_logits + self.structure_adapter_weight_scale * structure_adapter_outputs["weight_logit_residual"]
         weight_logits = self._sanitize_tensor(
             weight_logits,
             min_value=-18.0,
@@ -516,11 +554,8 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             0.14 * task_coefficients[:, 1:2].view(batch_size, 1, 1, 1) * detail_prior
             - 0.18 * task_coefficients[:, 2:3].view(batch_size, 1, 1, 1) * denoise_prior
         )
-        structure_focus = (
-            0.55 * detail_prior
-            + 0.25 * directional_priors.amax(dim=1, keepdim=True)
-            + 0.20 * directional_entropy.squeeze(1)
-        ).clamp(0.0, 1.0)
+        if structure_adapter_outputs is not None and self.structure_adapter_gate_scale > 0.0:
+            sparse_gate = sparse_gate + self.structure_adapter_gate_scale * structure_adapter_outputs["sparse_gate_residual"]
         sparse_gate = sparse_gate + self.structure_gate_boost * structure_focus
         sparse_gate = sparse_gate * (1.0 - 0.1 * env_gain.view(batch_size, 1, 1, 1))
         sparse_gate = self._sanitize_tensor(
@@ -543,6 +578,7 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             "shaped_anchor_offsets": shaped_anchor_offsets,
             "sample_offsets": sample_offsets,
             "sparse_gate": sparse_gate,
+            "structure_adapter_outputs": structure_adapter_outputs,
         }
         return sparse_field, complexity_prior, learned_gate
 
@@ -651,6 +687,7 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             "sparse_model": True,
             "num_support_points": self.num_support_points,
             "num_sparse_experts": self.num_sparse_experts,
+            "structure_adapter_enabled": self.structure_adapter is not None,
             "environment_stats": env_stats,
             "scene_scores": scene_scores,
             "environment_embedding": env_embedding,
@@ -676,6 +713,21 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             "shaped_anchor_offsets": sparse_field["shaped_anchor_offsets"] if sparse_field is not None else None,
             "offset_residual": sparse_field["offset_residual"] if sparse_field is not None else None,
             "raw_weight_logits": sparse_field["weight_logits"] if sparse_field is not None else None,
+            "structure_adapter_expert_residual": (
+                sparse_field["structure_adapter_outputs"]["expert_logit_residual"]
+                if sparse_field is not None and sparse_field.get("structure_adapter_outputs") is not None
+                else None
+            ),
+            "structure_adapter_weight_residual": (
+                sparse_field["structure_adapter_outputs"]["weight_logit_residual"]
+                if sparse_field is not None and sparse_field.get("structure_adapter_outputs") is not None
+                else None
+            ),
+            "structure_adapter_gate_residual": (
+                sparse_field["structure_adapter_outputs"]["sparse_gate_residual"]
+                if sparse_field is not None and sparse_field.get("structure_adapter_outputs") is not None
+                else None
+            ),
             "stage_context": {
                 key: value.detach()
                 for key, value in stage_context.items()

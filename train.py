@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -143,6 +144,10 @@ def build_teacher_bundle(
 
     teacher_checkpoint = str(distill_cfg.get("teacher_checkpoint", "")).strip()
     if not teacher_checkpoint:
+        teacher_checkpoint = str(config.get("train", {}).get("resume", "")).strip()
+        if teacher_checkpoint:
+            logger.info("Distillation teacher_checkpoint not provided; falling back to resume checkpoint: %s", teacher_checkpoint)
+    if not teacher_checkpoint:
         logger.warning("Distillation is enabled but teacher_checkpoint is empty; distillation will be skipped.")
         return None, None, None
 
@@ -150,6 +155,14 @@ def build_teacher_bundle(
     teacher_cfg = distill_cfg.get("teacher_model")
     if not isinstance(teacher_cfg, dict):
         teacher_cfg = teacher_state.get("config", {}).get("model", config["model"])
+    else:
+        merged_teacher_cfg = deepcopy(config["model"])
+        for key, value in teacher_cfg.items():
+            if isinstance(value, dict) and isinstance(merged_teacher_cfg.get(key), dict):
+                merged_teacher_cfg[key].update(value)
+            else:
+                merged_teacher_cfg[key] = value
+        teacher_cfg = merged_teacher_cfg
 
     teacher_model = build_model(teacher_cfg).to(device)
     load_checkpoint(

@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+import logging
 from pathlib import Path
 
 import torch
@@ -19,6 +20,7 @@ from models.sparse_reconstruction import DifferentiableSparseReconstructionLayer
 from losses import build_distillation_loss, build_loss
 from datasets.paired_image_dataset import OnTheFlyTunnelDataset, _canonical_pair_key, _estimate_patch_difficulty
 from train import (
+    build_teacher_bundle,
     build_progressive_auxiliary_bundle,
     compute_progressive_auxiliary_loss,
     compute_progressive_validation_metrics,
@@ -180,6 +182,59 @@ class DistillationLossTests(unittest.TestCase):
         self.assertIn("stage2_psnr", metrics)
         self.assertGreater(metrics["stage2_psnr"], 60.0)
         self.assertGreater(metrics["stage1_psnr"], 60.0)
+
+    def test_build_teacher_bundle_falls_back_to_resume_checkpoint(self) -> None:
+        teacher_config = {
+            "name": "AdaptiveSparseKernelSRNet",
+            "in_channels": 3,
+            "out_channels": 3,
+            "feat_channels": 24,
+            "cond_dim": 16,
+            "num_blocks": 4,
+            "upscale": 4,
+            "ablation_mode": "weight_predictor",
+            "default_task_mode": "sr_only",
+            "enable_sharpen_head": False,
+            "enable_denoise_head": False,
+            "num_support_points": 8,
+            "num_sparse_experts": 4,
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            checkpoint_path = Path(temp_dir) / "teacher_resume.pth"
+            teacher_model = build_model(teacher_config)
+            save_checkpoint({"model": teacher_model.state_dict()}, checkpoint_path)
+
+            config = {
+                "model": {
+                    **teacher_config,
+                    "enable_structure_adapter": True,
+                    "structure_adapter_hidden_dim": 16,
+                    "structure_adapter_expert_scale": 0.1,
+                    "structure_adapter_gate_scale": 0.1,
+                    "structure_adapter_weight_scale": 0.1,
+                },
+                "train": {
+                    "resume": str(checkpoint_path),
+                    "distillation": {
+                        "enabled": True,
+                        "teacher_checkpoint": "",
+                        "teacher_model": {
+                            "enable_structure_adapter": False,
+                        },
+                        "image_weight": 0.1,
+                    },
+                },
+            }
+            teacher_model_loaded, distill_criterion, distill_cfg = build_teacher_bundle(
+                config,
+                torch.device("cpu"),
+                logging.getLogger("teacher_bundle_test"),
+            )
+
+        self.assertIsNotNone(teacher_model_loaded)
+        self.assertIsNotNone(distill_criterion)
+        self.assertIsNotNone(distill_cfg)
+        self.assertIsNone(getattr(teacher_model_loaded, "structure_adapter", None))
 
 
 class HardMiningTests(unittest.TestCase):
@@ -874,6 +929,39 @@ class ASRFModelTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(details["weights"]).all())
         self.assertTrue(torch.isfinite(details["expert_gates"]).all())
         self.assertLessEqual(float(details["sample_offsets"].detach().abs().max()), 0.75 + 1e-5)
+
+    def test_asrf_supports_lightweight_structure_adapter(self) -> None:
+        model = build_model(
+            {
+                "name": "AdaptiveSparseKernelSRNet",
+                "in_channels": 3,
+                "out_channels": 3,
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 4,
+                "ablation_mode": "weight_predictor",
+                "default_task_mode": "sr_only",
+                "enable_sharpen_head": False,
+                "enable_denoise_head": False,
+                "num_support_points": 8,
+                "num_sparse_experts": 4,
+                "enable_structure_adapter": True,
+                "structure_adapter_hidden_dim": 16,
+                "structure_adapter_expert_scale": 0.12,
+                "structure_adapter_gate_scale": 0.08,
+                "structure_adapter_weight_scale": 0.05,
+            }
+        )
+        output, details = model(torch.rand(1, 3, 8, 8), return_details=True)
+        self.assertEqual(output.shape, (1, 3, 32, 32))
+        self.assertTrue(details["structure_adapter_enabled"])
+        self.assertEqual(details["structure_adapter_expert_residual"].shape, (1, 16, 4, 8, 8))
+        self.assertEqual(details["structure_adapter_weight_residual"].shape, (1, 16, 8, 8, 8))
+        self.assertEqual(details["structure_adapter_gate_residual"].shape, (1, 16, 8, 8))
+        self.assertTrue(torch.isfinite(details["structure_adapter_expert_residual"]).all())
+        self.assertTrue(torch.isfinite(details["structure_adapter_weight_residual"]).all())
+        self.assertTrue(torch.isfinite(details["structure_adapter_gate_residual"]).all())
 
     def test_progressive_asrf_supports_x4_and_exposes_stage_details(self) -> None:
         model = build_model(
