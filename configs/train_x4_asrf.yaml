@@ -456,7 +456,7 @@ train:
         distillation:
           enabled: true
           teacher_checkpoint: ""
-          teacher_strict: true
+          teacher_strict: false
           teacher_model:
             enable_structure_adapter: false
           image_weight: 0.22
