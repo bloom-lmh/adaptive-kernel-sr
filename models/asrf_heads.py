@@ -372,7 +372,7 @@ class ResidualSparseRefiner(nn.Module):
         return {
             "expert_logit_residual": expert_logit_residual * structure_mask.unsqueeze(1),
             "weight_logit_residual": weight_logit_residual * structure_mask.unsqueeze(1),
-            "offset_residual": offset_residual * structure_mask.unsqueeze(1),
+            "offset_residual": offset_residual * structure_mask.unsqueeze(1).unsqueeze(2),
             "sparse_gate_residual": sparse_gate_residual * structure_mask,
             "residual_mix": residual_mix * structure_mask,
         }

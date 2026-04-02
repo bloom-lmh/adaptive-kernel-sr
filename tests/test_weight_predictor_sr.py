@@ -995,15 +995,15 @@ class ASRFModelTests(unittest.TestCase):
                 "residual_refiner_mix_scale": 0.20,
             }
         )
-        output, details = model(torch.rand(1, 3, 8, 8), return_details=True)
-        self.assertEqual(output.shape, (1, 3, 32, 32))
+        output, details = model(torch.rand(2, 3, 8, 8), return_details=True)
+        self.assertEqual(output.shape, (2, 3, 32, 32))
         self.assertTrue(details["residual_refiner_enabled"])
-        self.assertEqual(details["residual_refiner_expert_residual"].shape, (1, 16, 4, 8, 8))
-        self.assertEqual(details["residual_refiner_weight_residual"].shape, (1, 16, 8, 8, 8))
-        self.assertEqual(details["residual_refiner_offset_residual"].shape, (1, 16, 8, 2, 8, 8))
-        self.assertEqual(details["residual_refiner_gate_residual"].shape, (1, 16, 8, 8))
-        self.assertEqual(details["residual_mix_hr"].shape, (1, 1, 32, 32))
-        self.assertEqual(details["residual_adaptive_weights"].shape, (1, 8, 16, 8, 8))
+        self.assertEqual(details["residual_refiner_expert_residual"].shape, (2, 16, 4, 8, 8))
+        self.assertEqual(details["residual_refiner_weight_residual"].shape, (2, 16, 8, 8, 8))
+        self.assertEqual(details["residual_refiner_offset_residual"].shape, (2, 16, 8, 2, 8, 8))
+        self.assertEqual(details["residual_refiner_gate_residual"].shape, (2, 16, 8, 8))
+        self.assertEqual(details["residual_mix_hr"].shape, (2, 1, 32, 32))
+        self.assertEqual(details["residual_adaptive_weights"].shape, (2, 8, 16, 8, 8))
         self.assertTrue(torch.isfinite(details["residual_mix_hr"]).all())
 
     def test_progressive_asrf_supports_x4_and_exposes_stage_details(self) -> None:
