@@ -60,6 +60,13 @@ def build_model(
             structure_adapter_expert_scale=config.get("structure_adapter_expert_scale", 0.0),
             structure_adapter_gate_scale=config.get("structure_adapter_gate_scale", 0.0),
             structure_adapter_weight_scale=config.get("structure_adapter_weight_scale", 0.0),
+            enable_residual_refiner=config.get("enable_residual_refiner", False),
+            residual_refiner_hidden_dim=config.get("residual_refiner_hidden_dim", 24),
+            residual_refiner_expert_scale=config.get("residual_refiner_expert_scale", 0.0),
+            residual_refiner_gate_scale=config.get("residual_refiner_gate_scale", 0.0),
+            residual_refiner_weight_scale=config.get("residual_refiner_weight_scale", 0.0),
+            residual_refiner_offset_scale=config.get("residual_refiner_offset_scale", 0.0),
+            residual_refiner_mix_scale=config.get("residual_refiner_mix_scale", 0.0),
         )
     if name == "ProgressiveAdaptiveSparseKernelSRNet":
         return ProgressiveAdaptiveSparseKernelSRNet(

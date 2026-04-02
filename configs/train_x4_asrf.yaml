@@ -557,6 +557,82 @@ train:
         - structure_adapter
         - body_tail
         - asrf_head
+    benchmark_residual_refiner:
+      experiment_suffix: stage_benchmark_residual_refiner
+      model:
+        ablation_mode: weight_predictor
+        default_task_mode: sr_only
+        enable_sharpen_head: false
+        enable_denoise_head: false
+        env_strength: 0.0
+        enable_residual_refiner: true
+        residual_refiner_hidden_dim: 20
+        residual_refiner_expert_scale: 0.18
+        residual_refiner_gate_scale: 0.10
+        residual_refiner_weight_scale: 0.10
+        residual_refiner_offset_scale: 0.08
+        residual_refiner_mix_scale: 0.22
+      data:
+        train_hr_dirs:
+          - data/DF2K/HR
+        patch_size: 320
+        train_repeat: 18
+        hard_mining:
+          enabled: true
+          candidate_patches: 12
+          random_ratio: 0.04
+          gradient_weight: 1.0
+          laplacian_weight: 0.50
+          contrast_weight: 0.25
+          structure_weight: 1.28
+          directionality_weight: 0.72
+          periodicity_weight: 0.32
+          stroke_weight: 0.28
+      train:
+        epochs: 8
+        lr: 0.0000012
+        weight_decay: 0.00002
+        grad_clip: 0.035
+        batch_size: 6
+        resume_strict: false
+        resume_optimizer: false
+        resume_reset_epoch: true
+        resume_reset_best: true
+        ema:
+          enabled: true
+          decay: 0.9997
+        distillation:
+          enabled: true
+          teacher_checkpoint: ""
+          teacher_strict: false
+          teacher_model:
+            enable_structure_adapter: false
+            enable_residual_refiner: false
+          image_weight: 0.22
+          luma_weight: 0.12
+          edge_weight: 0.035
+          weight_weight: 0.04
+          adaptive_weight_weight: 0.025
+      loss:
+        pixel_weight: 1.0
+        luma_weight: 0.50
+        ssim_weight: 0.06
+        y_ssim_weight: 0.13
+        edge_weight: 0.035
+        contrast_weight: 0.06
+        directional_weight: 0.055
+        structure_fidelity_weight: 0.05
+        laplacian_weight: 0.02
+        frequency_weight: 0.00
+      eval:
+        metric_space: y
+        best_metric: psnr
+        best_metric_mode: max
+        save_images: false
+      trainable_modules:
+        - residual_refiner
+        - body_tail
+        - asrf_head
 
 loss:
   pixel_weight: 1.0

@@ -970,6 +970,42 @@ class ASRFModelTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(details["structure_adapter_weight_residual"]).all())
         self.assertTrue(torch.isfinite(details["structure_adapter_gate_residual"]).all())
 
+    def test_asrf_supports_residual_refiner(self) -> None:
+        model = build_model(
+            {
+                "name": "AdaptiveSparseKernelSRNet",
+                "in_channels": 3,
+                "out_channels": 3,
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 4,
+                "ablation_mode": "weight_predictor",
+                "default_task_mode": "sr_only",
+                "enable_sharpen_head": False,
+                "enable_denoise_head": False,
+                "num_support_points": 8,
+                "num_sparse_experts": 4,
+                "enable_residual_refiner": True,
+                "residual_refiner_hidden_dim": 16,
+                "residual_refiner_expert_scale": 0.16,
+                "residual_refiner_gate_scale": 0.08,
+                "residual_refiner_weight_scale": 0.08,
+                "residual_refiner_offset_scale": 0.05,
+                "residual_refiner_mix_scale": 0.20,
+            }
+        )
+        output, details = model(torch.rand(1, 3, 8, 8), return_details=True)
+        self.assertEqual(output.shape, (1, 3, 32, 32))
+        self.assertTrue(details["residual_refiner_enabled"])
+        self.assertEqual(details["residual_refiner_expert_residual"].shape, (1, 16, 4, 8, 8))
+        self.assertEqual(details["residual_refiner_weight_residual"].shape, (1, 16, 8, 8, 8))
+        self.assertEqual(details["residual_refiner_offset_residual"].shape, (1, 16, 8, 2, 8, 8))
+        self.assertEqual(details["residual_refiner_gate_residual"].shape, (1, 16, 8, 8))
+        self.assertEqual(details["residual_mix_hr"].shape, (1, 1, 32, 32))
+        self.assertEqual(details["residual_adaptive_weights"].shape, (1, 8, 16, 8, 8))
+        self.assertTrue(torch.isfinite(details["residual_mix_hr"]).all())
+
     def test_progressive_asrf_supports_x4_and_exposes_stage_details(self) -> None:
         model = build_model(
             {
@@ -1166,6 +1202,60 @@ class CheckpointSoupTests(unittest.TestCase):
         torch.testing.assert_close(
             compatible_state["structure_adapter.feature_proj.weight"],
             current_state["structure_adapter.feature_proj.weight"],
+        )
+
+    def test_make_compatible_checkpoint_state_preserves_current_values_for_missing_refiner_keys(self) -> None:
+        base_model = build_model(
+            {
+                "name": "AdaptiveSparseKernelSRNet",
+                "in_channels": 3,
+                "out_channels": 3,
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 4,
+                "ablation_mode": "weight_predictor",
+                "default_task_mode": "sr_only",
+                "enable_sharpen_head": False,
+                "enable_denoise_head": False,
+                "num_support_points": 8,
+                "num_sparse_experts": 4,
+            }
+        )
+        refined_model = build_model(
+            {
+                "name": "AdaptiveSparseKernelSRNet",
+                "in_channels": 3,
+                "out_channels": 3,
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 4,
+                "ablation_mode": "weight_predictor",
+                "default_task_mode": "sr_only",
+                "enable_sharpen_head": False,
+                "enable_denoise_head": False,
+                "num_support_points": 8,
+                "num_sparse_experts": 4,
+                "enable_residual_refiner": True,
+                "residual_refiner_hidden_dim": 16,
+                "residual_refiner_expert_scale": 0.16,
+                "residual_refiner_gate_scale": 0.08,
+                "residual_refiner_weight_scale": 0.08,
+                "residual_refiner_offset_scale": 0.05,
+                "residual_refiner_mix_scale": 0.20,
+            }
+        )
+        current_state = refined_model.state_dict()
+        compatible_state, loaded_keys, skipped_keys, _ = make_compatible_checkpoint_state(
+            refined_model,
+            {"model": base_model.state_dict()},
+        )
+        self.assertIn("residual_refiner.feature_proj.weight", skipped_keys)
+        self.assertNotIn("residual_refiner.feature_proj.weight", loaded_keys)
+        torch.testing.assert_close(
+            compatible_state["residual_refiner.feature_proj.weight"],
+            current_state["residual_refiner.feature_proj.weight"],
         )
 
     def test_blend_compatible_states_averages_floating_parameters(self) -> None:

@@ -6,7 +6,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-from models.asrf_heads import AdaptiveSparseKernelHead, StructureAwareSparseAdapter
+from models.asrf_heads import AdaptiveSparseKernelHead, ResidualSparseRefiner, StructureAwareSparseAdapter
 from models.asrf_priors import (
     apply_support_shape,
     build_sparse_expert_anchor_bank,
@@ -79,6 +79,13 @@ class AdaptiveSparseKernelSRNet(nn.Module):
         structure_adapter_expert_scale: float = 0.0,
         structure_adapter_gate_scale: float = 0.0,
         structure_adapter_weight_scale: float = 0.0,
+        enable_residual_refiner: bool = False,
+        residual_refiner_hidden_dim: int = 24,
+        residual_refiner_expert_scale: float = 0.0,
+        residual_refiner_gate_scale: float = 0.0,
+        residual_refiner_weight_scale: float = 0.0,
+        residual_refiner_offset_scale: float = 0.0,
+        residual_refiner_mix_scale: float = 0.0,
     ) -> None:
         super().__init__()
         if in_channels != out_channels:
@@ -108,6 +115,12 @@ class AdaptiveSparseKernelSRNet(nn.Module):
         self.structure_adapter_expert_scale = float(structure_adapter_expert_scale)
         self.structure_adapter_gate_scale = float(structure_adapter_gate_scale)
         self.structure_adapter_weight_scale = float(structure_adapter_weight_scale)
+        self.enable_residual_refiner = bool(enable_residual_refiner)
+        self.residual_refiner_expert_scale = float(residual_refiner_expert_scale)
+        self.residual_refiner_gate_scale = float(residual_refiner_gate_scale)
+        self.residual_refiner_weight_scale = float(residual_refiner_weight_scale)
+        self.residual_refiner_offset_scale = float(residual_refiner_offset_scale)
+        self.residual_refiner_mix_scale = float(residual_refiner_mix_scale)
         self.enable_sharpen_head = enable_sharpen_head
         self.enable_denoise_head = enable_denoise_head
         self.subpixel_channels = upscale * upscale
@@ -174,6 +187,17 @@ class AdaptiveSparseKernelSRNet(nn.Module):
                 num_experts=num_sparse_experts,
                 hidden_channels=structure_adapter_hidden_dim,
                 cond_dim=cond_dim if self.use_env_adapter else None,
+            )
+        self.residual_refiner = None
+        if self.use_weight_predictor and self.enable_residual_refiner:
+            self.residual_refiner = ResidualSparseRefiner(
+                feat_channels=feat_channels,
+                scale=upscale,
+                num_support_points=num_support_points,
+                num_experts=num_sparse_experts,
+                hidden_channels=residual_refiner_hidden_dim,
+                cond_dim=cond_dim if self.use_env_adapter else None,
+                max_offset_delta=max_sparse_offset * 0.25,
             )
         self.router = None
         if self.use_hybrid_router:
@@ -568,6 +592,7 @@ class AdaptiveSparseKernelSRNet(nn.Module):
         sparse_field = {
             "offset_residual": head_outputs["offset_residual"],
             "weight_logits": weight_logits,
+            "anchor_weight_logits": anchor_weight_logits,
             "expert_logits": expert_logits,
             "expert_gates": expert_gates,
             "structure_focus": structure_focus,
@@ -608,6 +633,9 @@ class AdaptiveSparseKernelSRNet(nn.Module):
         sparse_field: dict[str, torch.Tensor] | None = None
         complexity_prior: torch.Tensor | None = None
         learned_gate: torch.Tensor | None = None
+        residual_refiner_outputs: dict[str, torch.Tensor] | None = None
+        residual_sparse_details: dict[str, torch.Tensor] | None = None
+        residual_mix_hr: torch.Tensor | None = None
 
         bicubic_output, bicubic_details = self.bicubic_reconstruction(
             x,
@@ -665,6 +693,89 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             ).clamp(0.0, 1.0)
             output = sparse_output if active_mode != "hybrid" else sparse_gate_hr * sparse_output + (1.0 - sparse_gate_hr) * bicubic_output
 
+            if self.residual_refiner is not None and self.residual_refiner_mix_scale > 0.0:
+                residual_refiner_outputs = self.residual_refiner(
+                    features=features,
+                    detail_prior=detail_prior,
+                    denoise_prior=denoise_prior,
+                    directional_priors=directional_priors,
+                    structure_focus=sparse_field["structure_focus"],
+                    env_embedding=env_embedding,
+                )
+                refined_expert_logits = self._sanitize_tensor(
+                    sparse_field["expert_logits"]
+                    + self.residual_refiner_expert_scale * residual_refiner_outputs["expert_logit_residual"],
+                    min_value=-18.0,
+                    max_value=18.0,
+                )
+                refined_expert_gates = torch.softmax(refined_expert_logits / self.expert_temperature, dim=2)
+                refined_anchor_offsets = torch.einsum(
+                    "bsehw,ekc->bskchw",
+                    refined_expert_gates,
+                    self.anchor_bank.to(device=x.device, dtype=x.dtype),
+                )
+                refined_anchor_weight_logits = torch.einsum(
+                    "bsehw,ek->bskhw",
+                    refined_expert_gates,
+                    self.anchor_weight_bank.to(device=x.device, dtype=x.dtype),
+                )
+                refined_shaped_anchor_offsets = apply_support_shape(
+                    refined_anchor_offsets,
+                    sparse_field["support_scale"],
+                    sparse_field["anisotropy"],
+                    sparse_field["direction"],
+                )
+                refined_sample_offsets = (
+                    self.subpixel_base_offsets.to(device=x.device, dtype=x.dtype).view(
+                        1,
+                        self.subpixel_channels,
+                        1,
+                        2,
+                        1,
+                        1,
+                    )
+                    + refined_shaped_anchor_offsets
+                    + sparse_field["offset_residual"]
+                    + self.residual_refiner_offset_scale * residual_refiner_outputs["offset_residual"]
+                )
+                refined_sample_offsets = self._sanitize_tensor(
+                    refined_sample_offsets,
+                    min_value=-(self.asrf_head.max_offset + 1.5),
+                    max_value=self.asrf_head.max_offset + 1.5,
+                )
+                refined_weight_logits = self._sanitize_tensor(
+                    sparse_field["weight_logits"]
+                    + (refined_anchor_weight_logits - sparse_field["anchor_weight_logits"])
+                    + self.residual_refiner_weight_scale * residual_refiner_outputs["weight_logit_residual"],
+                    min_value=-18.0,
+                    max_value=18.0,
+                )
+                refined_sparse_output, residual_sparse_details = self.sparse_reconstruction(
+                    x,
+                    sample_offsets=refined_sample_offsets,
+                    weight_logits=refined_weight_logits,
+                    return_details=True,
+                )
+                residual_mix = (
+                    self.residual_refiner_mix_scale * residual_refiner_outputs["residual_mix"]
+                    + 0.15 * sparse_field["structure_focus"].expand(-1, self.subpixel_channels, -1, -1)
+                )
+                refined_sparse_gate = self._sanitize_tensor(
+                    sparse_field["sparse_gate"]
+                    + self.residual_refiner_gate_scale * residual_refiner_outputs["sparse_gate_residual"],
+                    min_value=0.0,
+                    max_value=1.0,
+                    nan_value=0.5,
+                )
+                residual_mix = self._sanitize_tensor(
+                    residual_mix * refined_sparse_gate,
+                    min_value=0.0,
+                    max_value=1.0,
+                    nan_value=0.0,
+                )
+                residual_mix_hr = self.sparse_reconstruction.subpixels_to_image(residual_mix.unsqueeze(1)).clamp(0.0, 1.0)
+                output = output + residual_mix_hr * (refined_sparse_output - sparse_output)
+
         output = torch.nan_to_num(output, nan=0.0, posinf=1.0, neginf=0.0)
         if stage_context is not None and self.training:
             output = output.clamp(-0.25, 1.25)
@@ -688,6 +799,7 @@ class AdaptiveSparseKernelSRNet(nn.Module):
             "num_support_points": self.num_support_points,
             "num_sparse_experts": self.num_sparse_experts,
             "structure_adapter_enabled": self.structure_adapter is not None,
+            "residual_refiner_enabled": self.residual_refiner is not None,
             "environment_stats": env_stats,
             "scene_scores": scene_scores,
             "environment_embedding": env_embedding,
@@ -728,6 +840,20 @@ class AdaptiveSparseKernelSRNet(nn.Module):
                 if sparse_field is not None and sparse_field.get("structure_adapter_outputs") is not None
                 else None
             ),
+            "residual_refiner_expert_residual": (
+                residual_refiner_outputs["expert_logit_residual"] if residual_refiner_outputs is not None else None
+            ),
+            "residual_refiner_weight_residual": (
+                residual_refiner_outputs["weight_logit_residual"] if residual_refiner_outputs is not None else None
+            ),
+            "residual_refiner_offset_residual": (
+                residual_refiner_outputs["offset_residual"] if residual_refiner_outputs is not None else None
+            ),
+            "residual_refiner_gate_residual": (
+                residual_refiner_outputs["sparse_gate_residual"] if residual_refiner_outputs is not None else None
+            ),
+            "residual_mix_hr": residual_mix_hr,
+            "residual_adaptive_weights": residual_sparse_details["weights"] if residual_sparse_details is not None else None,
             "stage_context": {
                 key: value.detach()
                 for key, value in stage_context.items()
