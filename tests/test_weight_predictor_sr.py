@@ -25,7 +25,14 @@ from train import (
     compute_progressive_auxiliary_loss,
     compute_progressive_validation_metrics,
 )
-from utils import count_parameters, load_checkpoint, save_checkpoint, save_image
+from utils import (
+    blend_compatible_states,
+    count_parameters,
+    load_checkpoint,
+    make_compatible_checkpoint_state,
+    save_checkpoint,
+    save_image,
+)
 from utils.tta import apply_x8_transform, forward_x8_self_ensemble, invert_x8_transform
 from utils.training import apply_train_stage_config, configure_model_trainable_modules
 
@@ -1106,6 +1113,73 @@ class ASRFModelTests(unittest.TestCase):
         self.assertIn("stage2_model.asrf_head.body.0.weight", checkpoint.get("loaded_keys", []))
         self.assertIn("stage1_model.asrf_head.offset_head.weight", checkpoint.get("loaded_keys", []))
         self.assertIn("stage2_model.asrf_head.offset_head.weight", checkpoint.get("loaded_keys", []))
+
+
+class CheckpointSoupTests(unittest.TestCase):
+    def test_make_compatible_checkpoint_state_preserves_current_values_for_missing_keys(self) -> None:
+        base_model = build_model(
+            {
+                "name": "AdaptiveSparseKernelSRNet",
+                "in_channels": 3,
+                "out_channels": 3,
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 4,
+                "ablation_mode": "weight_predictor",
+                "default_task_mode": "sr_only",
+                "enable_sharpen_head": False,
+                "enable_denoise_head": False,
+                "num_support_points": 8,
+                "num_sparse_experts": 4,
+            }
+        )
+        adapter_model = build_model(
+            {
+                "name": "AdaptiveSparseKernelSRNet",
+                "in_channels": 3,
+                "out_channels": 3,
+                "feat_channels": 24,
+                "cond_dim": 16,
+                "num_blocks": 4,
+                "upscale": 4,
+                "ablation_mode": "weight_predictor",
+                "default_task_mode": "sr_only",
+                "enable_sharpen_head": False,
+                "enable_denoise_head": False,
+                "num_support_points": 8,
+                "num_sparse_experts": 4,
+                "enable_structure_adapter": True,
+                "structure_adapter_hidden_dim": 16,
+                "structure_adapter_expert_scale": 0.12,
+                "structure_adapter_gate_scale": 0.08,
+                "structure_adapter_weight_scale": 0.05,
+            }
+        )
+        current_state = adapter_model.state_dict()
+        compatible_state, loaded_keys, skipped_keys, _ = make_compatible_checkpoint_state(
+            adapter_model,
+            {"model": base_model.state_dict()},
+        )
+        self.assertIn("structure_adapter.feature_proj.weight", skipped_keys)
+        self.assertNotIn("structure_adapter.feature_proj.weight", loaded_keys)
+        torch.testing.assert_close(
+            compatible_state["structure_adapter.feature_proj.weight"],
+            current_state["structure_adapter.feature_proj.weight"],
+        )
+
+    def test_blend_compatible_states_averages_floating_parameters(self) -> None:
+        state_a = {
+            "weight": torch.tensor([1.0, 3.0], dtype=torch.float32),
+            "counter": torch.tensor([2], dtype=torch.int64),
+        }
+        state_b = {
+            "weight": torch.tensor([5.0, 7.0], dtype=torch.float32),
+            "counter": torch.tensor([9], dtype=torch.int64),
+        }
+        blended = blend_compatible_states([state_a, state_b], weights=[0.25, 0.75])
+        torch.testing.assert_close(blended["weight"], torch.tensor([4.0, 6.0], dtype=torch.float32))
+        self.assertEqual(int(blended["counter"].item()), 2)
 
 
 if __name__ == "__main__":
