@@ -38,6 +38,7 @@ E:\learn_pgraduate\bicubic\.venv\Scripts\python.exe scripts\relay_boot.py --root
 E:\learn_pgraduate\bicubic\.venv\Scripts\python.exe scripts\relay_checkpoint.py --root . --run-dir outputs\_sync\server_snapshot_20260328\best_asrf_x4_benchmark_polish --label benchmark_polish
 E:\learn_pgraduate\bicubic\.venv\Scripts\python.exe scripts\relay_handoff.py --root . --completed "Your completed item" --next "Your next step"
 E:\learn_pgraduate\bicubic\.venv\Scripts\python.exe scripts\relay_post_train.py --root . --run-dir outputs\your_run --label your_run_name
+powershell -ExecutionPolicy Bypass -File scripts\relay_refresh.ps1 -RunDir outputs\_sync\server_snapshot_20260328\best_asrf_x4_benchmark_polish -Label benchmark_polish
 ```
 
 What they do:
@@ -46,3 +47,31 @@ What they do:
 - `relay_checkpoint.py`: update `STATUS.yml` and append a machine-managed run block to `CHECKPOINT.md`
 - `relay_handoff.py`: append a machine-managed session summary block to `HANDOFF.md`
 - `relay_post_train.py`: run checkpoint and handoff updates together after a training run
+- `relay_refresh.ps1`: one-command wrapper for boot + optional checkpoint refresh + optional handoff refresh
+
+## Recommended Relay Flow
+
+1. `AGENTS.md` defines the boot entry.
+2. `relay_boot.py` restores the active program and current best context.
+3. Training or evaluation produces a run directory with `metrics.csv` and checkpoints.
+4. `relay_checkpoint.py` reads that run and updates:
+   - `STATUS.yml`
+   - machine-managed checkpoint block in `CHECKPOINT.md`
+5. `relay_handoff.py` writes a machine-managed session summary block in `HANDOFF.md`
+6. `train.py` now calls `relay_post_train.py` automatically when training finishes, so the checkpoint and handoff refresh can happen without manual intervention.
+
+For manual refresh, use:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\relay_refresh.ps1
+```
+
+For refresh from a specific run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\relay_refresh.ps1 `
+  -RunDir outputs\_sync\server_snapshot_20260328\best_asrf_x4_benchmark_polish `
+  -Label benchmark_polish `
+  -Completed "Reviewed best run" `
+  -Next "Launch next fair benchmark branch"
+```
