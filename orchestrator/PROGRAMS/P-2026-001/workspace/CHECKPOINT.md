@@ -45,3 +45,16 @@ Last updated: 2026-04-03
 ## Current Decision
 
 Keep the old `benchmark_polish` checkpoint as the trusted mainline until a fair branch clearly exceeds it.
+
+<!-- AUTO-CHECKPOINT:START -->
+## Auto-updated Run Snapshot
+
+- Run: `benchmark_polish`
+- Epoch: `11`
+- Best metric column: `val_psnr`
+- Best PSNR: `29.272615524172224`
+- Best SSIM: `0.8104157555103302`
+- Metrics: [metrics.csv](E:/learn_pgraduate/bicubic/outputs/_sync/server_snapshot_20260328/best_asrf_x4_benchmark_polish/metrics.csv)
+- Config: [config.yaml](E:/learn_pgraduate/bicubic/outputs/_sync/server_snapshot_20260328/best_asrf_x4_benchmark_polish/config.yaml)
+- Checkpoint: [best.pth](E:/learn_pgraduate/bicubic/outputs/_sync/server_snapshot_20260328/best_asrf_x4_benchmark_polish/checkpoints/best.pth)
+<!-- AUTO-CHECKPOINT:END -->

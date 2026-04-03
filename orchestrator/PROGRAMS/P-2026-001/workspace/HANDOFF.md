@@ -29,3 +29,43 @@
 - Final public benchmark claims should stay `DF2K`-safe. Do not mix `Urban100` or `Manga109` into final training.
 - The current repo name is still `bicubic`, but the active mainline is ASRF-based and no longer limited to fixed `4x4` bicubic-style kernels.
 - Progressive ASRF is still a research branch; it is not the current deployment or benchmark mainline.
+
+<!-- AUTO-HANDOFF:START -->
+## Auto-generated Session Summary
+
+- Branch: `main`
+- Last commit: `5a325ef Add local code relay scaffold`
+- Workspace dirty: `True`
+- Trusted best line: `benchmark_polish`
+- Trusted best PSNR: `29.2726`
+- Trusted best SSIM: `0.8104`
+- Trusted best checkpoint: `./outputs/_sync/server_snapshot_20260328/best_asrf_x4_benchmark_polish/checkpoints/best.pth`
+
+### Completed
+- Added reusable code relay skill
+- Validated relay automation scripts
+
+### Doing
+- Keep the trusted best single-stage ASRF as the mainline benchmark reference.
+- Test only benchmark-safe structural improvements that can beat the trusted best without data leakage.
+
+### Next
+- Continue from the strongest fair branch, not from progressive.
+- Prefer small structural modules or conservative second-pass reconstruction that preserve average benchmark performance.
+- Update handoff files whenever a new fair run wins or a branch is ruled out.
+
+### Notes
+- Trusted best remains single-stage ASRF benchmark_polish
+
+### Git Status
+```text
+M docs/code_relay.md
+ M orchestrator/PROGRAMS/P-2026-001/STATUS.yml
+ M orchestrator/PROGRAMS/P-2026-001/workspace/CHECKPOINT.md
+ M orchestrator/PROGRAMS/P-2026-001/workspace/HANDOFF.md
+?? scripts/relay_boot.py
+?? scripts/relay_checkpoint.py
+?? scripts/relay_common.py
+?? scripts/relay_handoff.py
+```
+<!-- AUTO-HANDOFF:END -->

@@ -2,36 +2,37 @@ id: P-2026-001
 status: in_progress
 owner: agent
 focus: fair_x4_single_stage_asrf
-
 current_best:
   line: benchmark_polish
-  psnr: 29.2726
-  ssim: 0.8104
+  psnr: 29.272616
+  ssim: 0.810416
   checkpoint: ./outputs/_sync/server_snapshot_20260328/best_asrf_x4_benchmark_polish/checkpoints/best.pth
-
 progress:
   done:
-    - Built single-stage ASRF mainline and established the trusted x4 best checkpoint.
-    - Synced the trusted best checkpoint and failed progressive logs back to local outputs/_sync snapshots.
-    - Added structure-focused losses, structure adapter stages, checkpoint soup tooling, and residual sparse refiner experiments.
-    - Added local code relay bootstrap and handoff files.
+  - Built single-stage ASRF mainline and established the trusted x4 best checkpoint.
+  - Synced the trusted best checkpoint and failed progressive logs back to local outputs/_sync
+    snapshots.
+  - Added structure-focused losses, structure adapter stages, checkpoint soup tooling,
+    and residual sparse refiner experiments.
+  - Added local code relay bootstrap and handoff files.
   doing:
-    - Keep the trusted best single-stage ASRF as the mainline benchmark reference.
-    - Test only benchmark-safe structural improvements that can beat the trusted best without data leakage.
+  - Keep the trusted best single-stage ASRF as the mainline benchmark reference.
+  - Test only benchmark-safe structural improvements that can beat the trusted best
+    without data leakage.
   next:
-    - Continue from the strongest fair branch, not from progressive.
-    - Prefer small structural modules or conservative second-pass reconstruction that preserve average benchmark performance.
-    - Update handoff files whenever a new fair run wins or a branch is ruled out.
-
+  - Continue from the strongest fair branch, not from progressive.
+  - Prefer small structural modules or conservative second-pass reconstruction that
+    preserve average benchmark performance.
+  - Update handoff files whenever a new fair run wins or a branch is ruled out.
 known_branches:
   stable:
-    - single_stage_asrf_benchmark_polish
-    - structure_adapter_joint
-    - structure_adapter_polish
-    - residual_refiner
+  - single_stage_asrf_benchmark_polish
+  - structure_adapter_joint
+  - structure_adapter_polish
+  - residual_refiner
   unstable_or_ruled_out:
-    - progressive_asrf_headwarm
-    - progressive_asrf_joint
-
+  - progressive_asrf_headwarm
+  - progressive_asrf_joint
 notes:
-  - structure_focus run was useful diagnostically but should not be treated as final public benchmark evidence because it mixed Urban100 and Manga109 into training.
+- structure_focus run was useful diagnostically but should not be treated as final
+  public benchmark evidence because it mixed Urban100 and Manga109 into training.

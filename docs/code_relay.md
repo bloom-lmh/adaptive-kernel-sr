@@ -28,3 +28,19 @@ This repository uses a local `code relay` scaffold for long-running AI-assisted 
 
 - [best.pth](/E:/learn_pgraduate/bicubic/outputs/_sync/server_snapshot_20260328/best_asrf_x4_benchmark_polish/checkpoints/best.pth)
 - `PSNR 29.2726 / SSIM 0.8104`
+
+## Local Automation Scripts
+
+Run these with the project environment:
+
+```powershell
+E:\learn_pgraduate\bicubic\.venv\Scripts\python.exe scripts\relay_boot.py --root .
+E:\learn_pgraduate\bicubic\.venv\Scripts\python.exe scripts\relay_checkpoint.py --root . --run-dir outputs\_sync\server_snapshot_20260328\best_asrf_x4_benchmark_polish --label benchmark_polish
+E:\learn_pgraduate\bicubic\.venv\Scripts\python.exe scripts\relay_handoff.py --root . --completed "Your completed item" --next "Your next step"
+```
+
+What they do:
+
+- `relay_boot.py`: print the active boot order and current best summary
+- `relay_checkpoint.py`: update `STATUS.yml` and append a machine-managed run block to `CHECKPOINT.md`
+- `relay_handoff.py`: append a machine-managed session summary block to `HANDOFF.md`
