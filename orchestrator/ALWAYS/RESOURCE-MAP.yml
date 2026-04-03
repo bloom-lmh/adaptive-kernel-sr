@@ -1,0 +1,70 @@
+workspace:
+  name: adaptive-kernel-sr
+  mode: local
+  root: E:/learn_pgraduate/bicubic
+  purpose: Lightweight non-end-to-end super-resolution research for tunnel monitoring imagery
+
+repos:
+  - name: adaptive-kernel-sr
+    path: ./
+    stack: Python 3.10 + PyTorch + YAML configs
+    purpose: Main research codebase for ASRF, progressive ASRF, training, evaluation, and visualization
+
+entrypoints:
+  - path: ./train.py
+    purpose: Main training entrypoint
+  - path: ./eval.py
+    purpose: Benchmark evaluation
+  - path: ./visualize.py
+    purpose: Intermediate-parameter and stage visualization
+  - path: ./checkpoint_soup.py
+    purpose: Checkpoint fusion experiments
+
+important_paths:
+  - path: ./models
+    purpose: Model definitions including single-stage ASRF and progressive ASRF
+  - path: ./configs
+    purpose: Training and experiment configs
+  - path: ./losses
+    purpose: Loss functions including structure-focused variants
+  - path: ./datasets
+    purpose: Dataset loading and patch mining
+  - path: ./outputs/_sync
+    purpose: Local snapshots of trusted checkpoints and imported server artifacts
+
+infrastructure:
+  - name: lab_server
+    type: gpu_server
+    address: 192.168.31.43
+    purpose: Long-running training and benchmark experiments
+  - name: gitee_origin
+    type: git_remote
+    purpose: Primary remote sync target
+  - name: local_venv
+    type: python_env
+    purpose: Local unit tests and smoke verification
+
+artifacts:
+  - name: trusted_best_x4
+    path: ./outputs/_sync/server_snapshot_20260328/best_asrf_x4_benchmark_polish/checkpoints/best.pth
+    purpose: Current trusted single-stage ASRF best checkpoint
+  - name: progressive_failure_snapshot
+    path: ./outputs/_sync/server_snapshot_20260328/progressive_asrf_headwarm_failed
+    purpose: Failure logs for progressive ASRF headwarm
+
+relationships:
+  - from: ./train.py
+    to: ./configs
+    type: loads-config
+  - from: ./train.py
+    to: ./models
+    type: trains-models
+  - from: ./train.py
+    to: ./losses
+    type: computes-losses
+  - from: ./eval.py
+    to: ./outputs/_sync
+    type: evaluates-checkpoints
+  - from: ./visualize.py
+    to: ./models
+    type: inspects-intermediate-parameters

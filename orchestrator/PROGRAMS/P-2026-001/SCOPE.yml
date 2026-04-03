@@ -1,0 +1,28 @@
+write_allowed:
+  - ./AGENTS.md
+  - ./orchestrator/**
+  - ./models/**
+  - ./losses/**
+  - ./datasets/**
+  - ./configs/**
+  - ./tests/**
+  - ./utils/**
+  - ./docs/**
+  - ./scripts/**
+  - ./train.py
+  - ./eval.py
+  - ./infer.py
+  - ./visualize.py
+  - ./checkpoint_soup.py
+  - ./README.md
+
+write_denied:
+  - ./.git/**
+  - ./.venv/**
+  - ./data/**
+  - ./outputs/**
+  - ./adaptive-kernel-sr_main.bundle
+
+notes:
+  - Runtime experiment outputs should not be edited in place.
+  - Synced artifacts under outputs/_sync are for reading and provenance unless the user explicitly asks to refresh them.
