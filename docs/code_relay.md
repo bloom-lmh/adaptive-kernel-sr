@@ -37,6 +37,7 @@ Run these with the project environment:
 E:\learn_pgraduate\bicubic\.venv\Scripts\python.exe scripts\relay_boot.py --root .
 E:\learn_pgraduate\bicubic\.venv\Scripts\python.exe scripts\relay_checkpoint.py --root . --run-dir outputs\_sync\server_snapshot_20260328\best_asrf_x4_benchmark_polish --label benchmark_polish
 E:\learn_pgraduate\bicubic\.venv\Scripts\python.exe scripts\relay_handoff.py --root . --completed "Your completed item" --next "Your next step"
+E:\learn_pgraduate\bicubic\.venv\Scripts\python.exe scripts\relay_post_train.py --root . --run-dir outputs\your_run --label your_run_name
 ```
 
 What they do:
@@ -44,3 +45,4 @@ What they do:
 - `relay_boot.py`: print the active boot order and current best summary
 - `relay_checkpoint.py`: update `STATUS.yml` and append a machine-managed run block to `CHECKPOINT.md`
 - `relay_handoff.py`: append a machine-managed session summary block to `HANDOFF.md`
+- `relay_post_train.py`: run checkpoint and handoff updates together after a training run

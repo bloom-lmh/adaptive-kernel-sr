@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import os
+import subprocess
+import sys
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -573,6 +576,65 @@ def is_better(candidate: float, current_best: float, mode: str) -> bool:
     return candidate > current_best
 
 
+def maybe_run_post_train_relay(config: dict[str, Any], run_dir: Path, logger) -> None:
+    relay_cfg = config.get("train", {}).get("relay", {})
+    if relay_cfg.get("enabled", True) is False:
+        logger.info("Skipping relay post-train hook because train.relay.enabled=false.")
+        return
+
+    workspace_root = Path(__file__).resolve().parent
+    if not (workspace_root / "orchestrator").exists():
+        logger.info("Skipping relay post-train hook because no orchestrator directory was found.")
+        return
+
+    relay_script = workspace_root / "scripts" / "relay_post_train.py"
+    if not relay_script.exists():
+        logger.warning("Skipping relay post-train hook because relay_post_train.py was not found.")
+        return
+
+    label = str(relay_cfg.get("label", run_dir.name)).strip() or run_dir.name
+    command = [
+        sys.executable,
+        str(relay_script),
+        "--root",
+        str(workspace_root),
+        "--run-dir",
+        str(run_dir),
+        "--label",
+        label,
+    ]
+    program_id = str(relay_cfg.get("program", "")).strip()
+    if program_id:
+        command.extend(["--program", program_id])
+
+    stage_name = str(config.get("train", {}).get("active_stage", "")).strip()
+    if stage_name:
+        command.extend(["--note", f"Active stage: `{stage_name}`"])
+    best_metric_name = str(config.get("eval", {}).get("best_metric", "psnr"))
+    command.extend(["--note", f"Best metric rule: `{best_metric_name}`"])
+
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    proc = subprocess.run(
+        command,
+        cwd=str(workspace_root),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        env=env,
+    )
+    if proc.stdout.strip():
+        logger.info("relay_post_train stdout:\n%s", proc.stdout.strip())
+    if proc.stderr.strip():
+        logger.warning("relay_post_train stderr:\n%s", proc.stderr.strip())
+    if proc.returncode != 0:
+        logger.warning("relay_post_train exited with code %d", proc.returncode)
+    else:
+        logger.info("relay_post_train completed successfully.")
+
+
 def main() -> None:
     args = parse_args()
     config = load_config(args.config)
@@ -924,6 +986,7 @@ def main() -> None:
 
     writer.close()
     logger.info("Training finished. Best %s: %.4f", best_metric_name, best_metric)
+    maybe_run_post_train_relay(config, run_dir, logger)
 
 
 if __name__ == "__main__":

@@ -34,16 +34,15 @@
 ## Auto-generated Session Summary
 
 - Branch: `main`
-- Last commit: `5a325ef Add local code relay scaffold`
+- Last commit: `8328fa8 Add code relay automation scripts`
 - Workspace dirty: `True`
 - Trusted best line: `benchmark_polish`
-- Trusted best PSNR: `29.2726`
-- Trusted best SSIM: `0.8104`
+- Trusted best PSNR: `29.272616`
+- Trusted best SSIM: `0.810416`
 - Trusted best checkpoint: `./outputs/_sync/server_snapshot_20260328/best_asrf_x4_benchmark_polish/checkpoints/best.pth`
 
 ### Completed
-- Added reusable code relay skill
-- Validated relay automation scripts
+- Finished training run `benchmark_polish`
 
 ### Doing
 - Keep the trusted best single-stage ASRF as the mainline benchmark reference.
@@ -55,17 +54,13 @@
 - Update handoff files whenever a new fair run wins or a branch is ruled out.
 
 ### Notes
-- Trusted best remains single-stage ASRF benchmark_polish
+- Latest finished run: `benchmark_polish`
+- Manual verification of post-train hook
 
 ### Git Status
 ```text
 M docs/code_relay.md
- M orchestrator/PROGRAMS/P-2026-001/STATUS.yml
- M orchestrator/PROGRAMS/P-2026-001/workspace/CHECKPOINT.md
- M orchestrator/PROGRAMS/P-2026-001/workspace/HANDOFF.md
-?? scripts/relay_boot.py
-?? scripts/relay_checkpoint.py
-?? scripts/relay_common.py
-?? scripts/relay_handoff.py
+ M train.py
+?? scripts/relay_post_train.py
 ```
 <!-- AUTO-HANDOFF:END -->
