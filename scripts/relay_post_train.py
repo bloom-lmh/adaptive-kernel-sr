@@ -89,6 +89,22 @@ def main() -> None:
     if rc != 0:
         raise SystemExit(rc)
 
+    leaderboard_cmd = [
+        sys.executable,
+        str(script_path(root, "relay_leaderboard.py")),
+        "--root",
+        str(root),
+    ]
+    if args.program:
+        leaderboard_cmd.extend(["--program", args.program])
+    rc, out, err = run_step(leaderboard_cmd, root)
+    if out:
+        print(out)
+    if err:
+        print(err, file=sys.stderr)
+    if rc != 0:
+        raise SystemExit(rc)
+
 
 if __name__ == "__main__":
     main()

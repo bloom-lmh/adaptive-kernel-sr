@@ -34,15 +34,12 @@
 ## Auto-generated Session Summary
 
 - Branch: `main`
-- Last commit: `e9e83b1 Add post-train code relay hook`
+- Last commit: `a46bb1d Add relay refresh wrapper`
 - Workspace dirty: `True`
 - Trusted best line: `benchmark_polish`
 - Trusted best PSNR: `29.272616`
 - Trusted best SSIM: `0.810416`
 - Trusted best checkpoint: `./outputs/_sync/server_snapshot_20260328/best_asrf_x4_benchmark_polish/checkpoints/best.pth`
-
-### Completed
-- Direct handoff test
 
 ### Doing
 - Keep the trusted best single-stage ASRF as the mainline benchmark reference.
@@ -54,12 +51,19 @@
 - Update handoff files whenever a new fair run wins or a branch is ruled out.
 
 ### Notes
-- Direct invocation works
+- pre-commit hook refreshed relay state
 
 ### Git Status
 ```text
-M docs/code_relay.md
- M orchestrator/PROGRAMS/P-2026-001/workspace/HANDOFF.md
-?? scripts/relay_refresh.ps1
+A  .githooks/post-merge
+A  .githooks/pre-commit
+M  docs/code_relay.md
+M  orchestrator/PROGRAMS/P-2026-001/workspace/HANDOFF.md
+A  orchestrator/PROGRAMS/P-2026-001/workspace/LEADERBOARD.md
+A  scripts/install_relay_hooks.py
+M  scripts/relay_common.py
+A  scripts/relay_git_hook.py
+A  scripts/relay_leaderboard.py
+M  scripts/relay_post_train.py
 ```
 <!-- AUTO-HANDOFF:END -->

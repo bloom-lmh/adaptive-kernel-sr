@@ -38,7 +38,9 @@ E:\learn_pgraduate\bicubic\.venv\Scripts\python.exe scripts\relay_boot.py --root
 E:\learn_pgraduate\bicubic\.venv\Scripts\python.exe scripts\relay_checkpoint.py --root . --run-dir outputs\_sync\server_snapshot_20260328\best_asrf_x4_benchmark_polish --label benchmark_polish
 E:\learn_pgraduate\bicubic\.venv\Scripts\python.exe scripts\relay_handoff.py --root . --completed "Your completed item" --next "Your next step"
 E:\learn_pgraduate\bicubic\.venv\Scripts\python.exe scripts\relay_post_train.py --root . --run-dir outputs\your_run --label your_run_name
-powershell -ExecutionPolicy Bypass -File scripts\relay_refresh.ps1 -RunDir outputs\_sync\server_snapshot_20260328\best_asrf_x4_benchmark_polish -Label benchmark_polish
+powershell -ExecutionPolicy Bypass -File scripts\relay_refresh.ps1
+E:\learn_pgraduate\bicubic\.venv\Scripts\python.exe scripts\relay_leaderboard.py --root .
+E:\learn_pgraduate\bicubic\.venv\Scripts\python.exe scripts\install_relay_hooks.py --root .
 ```
 
 What they do:
@@ -48,6 +50,8 @@ What they do:
 - `relay_handoff.py`: append a machine-managed session summary block to `HANDOFF.md`
 - `relay_post_train.py`: run checkpoint and handoff updates together after a training run
 - `relay_refresh.ps1`: one-command wrapper for boot + optional checkpoint refresh + optional handoff refresh
+- `relay_leaderboard.py`: generate `LEADERBOARD.md` from discovered `metrics.csv` files
+- `install_relay_hooks.py`: set `core.hooksPath` to `.githooks`
 
 ## Recommended Relay Flow
 
@@ -59,6 +63,45 @@ What they do:
    - machine-managed checkpoint block in `CHECKPOINT.md`
 5. `relay_handoff.py` writes a machine-managed session summary block in `HANDOFF.md`
 6. `train.py` now calls `relay_post_train.py` automatically when training finishes, so the checkpoint and handoff refresh can happen without manual intervention.
+7. `relay_post_train.py` also refreshes the leaderboard after training.
+
+## Leaderboard
+
+The relay leaderboard lives at:
+
+- [LEADERBOARD.md](/E:/learn_pgraduate/bicubic/orchestrator/PROGRAMS/P-2026-001/workspace/LEADERBOARD.md)
+
+It is generated from discovered `metrics.csv` files under `outputs/` and `outputs/_sync/`, then sorted by best PSNR.
+
+Use this to answer:
+
+- Which run is currently strongest
+- Which branch is close but still below the trusted best
+- Whether a new experiment is actually better or just different
+
+## Git Hooks
+
+This repository now includes local hook templates:
+
+- [.githooks/pre-commit](/E:/learn_pgraduate/bicubic/.githooks/pre-commit)
+- [.githooks/post-merge](/E:/learn_pgraduate/bicubic/.githooks/post-merge)
+
+Install them with:
+
+```powershell
+E:\learn_pgraduate\bicubic\.venv\Scripts\python.exe scripts\install_relay_hooks.py --root .
+```
+
+Hook behavior:
+
+- `pre-commit`
+  - refreshes the machine-managed handoff block
+  - refreshes the leaderboard
+  - stages the updated handoff and leaderboard files
+- `post-merge`
+  - refreshes checkpoint information from the trusted best run if possible
+  - refreshes the machine-managed handoff block
+  - refreshes the leaderboard
 
 For manual refresh, use:
 

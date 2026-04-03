@@ -43,6 +43,10 @@ def read_yaml(path: Path) -> dict[str, Any]:
     return data
 
 
+def read_text(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
 def write_yaml(path: Path, data: dict[str, Any]) -> None:
     with path.open("w", encoding="utf-8", newline="\n") as fh:
         yaml.safe_dump(data, fh, allow_unicode=True, sort_keys=False)
@@ -127,6 +131,22 @@ def select_best_metric_row(rows: list[dict[str, str]]) -> tuple[dict[str, str], 
 
     valid_rows.sort(key=lambda item: item[0], reverse=True)
     return valid_rows[0][1], metric_key
+
+
+def derive_run_dir_from_checkpoint(root: Path, checkpoint_ref: str | None) -> Path | None:
+    if not checkpoint_ref:
+        return None
+    checkpoint_path = str(checkpoint_ref).strip()
+    if checkpoint_path.startswith("./"):
+        checkpoint_path = checkpoint_path[2:]
+    candidate = Path(checkpoint_path)
+    if not candidate.is_absolute():
+        candidate = (root / candidate).resolve()
+    if candidate.name == "best.pth" and candidate.parent.name == "checkpoints":
+        run_dir = candidate.parent.parent
+        if (run_dir / "metrics.csv").exists():
+            return run_dir
+    return None
 
 
 def git_output(root: Path, *args: str) -> str:

@@ -1,0 +1,14 @@
+#!/usr/bin/env sh
+set -eu
+
+repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+
+if [ -x "$repo_root/.venv/Scripts/python.exe" ]; then
+  py="$repo_root/.venv/Scripts/python.exe"
+elif [ -x "$repo_root/.venv/bin/python" ]; then
+  py="$repo_root/.venv/bin/python"
+else
+  py="python"
+fi
+
+"$py" "$repo_root/scripts/relay_git_hook.py" --root "$repo_root" --hook pre-commit
